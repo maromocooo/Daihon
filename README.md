@@ -63,7 +63,7 @@ v1 scripts (`scenarios/*.md`) keep working without migration: `validate`, `statu
 | `daihon validate [path] [--json]` | Check the format and state consistency (v1 and v2) |
 | `daihon status [--json]` | Scenario list and progress (v2: personas, one line per scenario, evidence, spikes, human checks, untriaged findings) |
 | `daihon context [--scenario <id>] [--for worker\|yakusha] [--json]` | What a coding agent (or Yakusha) needs for the next scenario |
-| `daihon check <scenario> <check> --pass\|--fail\|--reset` | Record a check verified by a person (v2: `by: human` in `state/`; v1: written back into the Markdown). `daihon check spike <id> --go\|--conditional <c>\|--no-go` records a spike result |
+| `daihon check <scenario> <check> --pass\|--fail\|--reset` | Record a check verified by a person (v2: `by: human` in `state/`; v1: written back into the Markdown). `daihon check spike <id> --go\|--conditional <c>\|--no-go --reason <r> [--unmet p1,p2]` records a spike result (`--unmet` lists the criteria that were not met) |
 | `daihon approve persona <id>` | Approve a persona (v2) |
 | `daihon diff [--since <ref>] [--json]` | Compare the scenario list at two points in git (v2) |
 | `daihon spec` | Print the format specification |

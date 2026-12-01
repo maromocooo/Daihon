@@ -73,6 +73,7 @@ daihon approve persona <id>  # ペルソナに目を通したら承認する
    daihon check <scenario-id> <check-id> --pass --device "内蔵キーボード"
    daihon check <scenario-id> <check-id> --fail --reason "音が鳴らない" --gap <仮想で通ったチェック>
    daihon check spike <spike-id> --go --reason "手元で動いた"
+   daihon check spike <spike-id> --no-go --reason "Wayland で受け取れない" --unmet p1,p2
    ```
    TUI（`daihon tui`）では、詳細側で `Space`/`x`（通過の切り替え）・`!`（失敗）・`u`（未検証に戻す）でも記録できます（`[manual]` のチェックだけ。記録は `by: human`）。
 5. シナリオを足したい・直したいときは Sakka（`sakka add "…"` か `sakka write`）。

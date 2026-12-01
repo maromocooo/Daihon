@@ -1,11 +1,10 @@
 //! `daihon` CLI のうち、daihon-core を使う v2 の台本向けの処理（表示と記録）。
 
-use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Result, anyhow, bail};
 use daihon_core::derive::{CheckStatus, ScenarioView, Status, StatusReport};
-use daihon_core::state::{By, Evidence, GapSide, RecordState, SpikeVerdict, VirtualGap};
+use daihon_core::state::{By, CriterionResult, Evidence, GapSide, RecordState, SpikeVerdict, VirtualGap};
 use daihon_core::{
     CheckRecord, CoreConfig, Detected, FsSource, Mode, Project, Report, SpikeResultInput, Version,
     status_report,
@@ -251,6 +250,8 @@ pub struct CheckArgs {
     pub go: bool,
     pub conditional: Option<String>,
     pub no_go: bool,
+    /// 先行調査で満たせなかった合格条件の id（`--no-go`・`--conditional` のとき）
+    pub unmet: Vec<String>,
     pub r#box: Option<String>,
 }
 
@@ -260,7 +261,10 @@ pub fn run_check(project: &mut Project, a: &CheckArgs) -> Result<String> {
     let spike_mode = a.go || a.no_go || a.conditional.is_some();
     if spike_mode {
         if a.scenario != "spike" {
-            bail!("先行調査の結果は `daihon check spike <spike-id> --go|--conditional <条件>|--no-go --reason <根拠>` で記録します");
+            bail!("先行調査の結果は `daihon check spike <spike-id> --go|--conditional <条件>|--no-go --reason <根拠> [--unmet <合格条件 id,…>]` で記録します");
+        }
+        if a.go && !a.unmet.is_empty() {
+            bail!("--unmet は --no-go か --conditional と一緒に使います（可なのに満たせなかった合格条件は書けません）");
         }
         let result = if a.go {
             SpikeVerdict::Go
@@ -278,12 +282,13 @@ pub fn run_check(project: &mut Project, a: &CheckArgs) -> Result<String> {
                 actor: Some(actor),
                 at: None,
                 conditions: a.conditional.clone(),
-                criteria: BTreeMap::new(),
+                criteria: a.unmet.iter().map(|id| (id.trim().to_string(), CriterionResult::Unmet)).collect(),
                 evidence: Evidence { summary: Some(summary), device: a.device.clone(), env: Some("real".into()), ..Default::default() },
                 r#box: a.r#box.clone(),
             },
         )?;
-        return Ok(format!("先行調査 {} の結果を記録しました: {}", a.check, result.label()));
+        let unmet = if a.unmet.is_empty() { String::new() } else { format!("（満たせなかった合格条件: {}）", a.unmet.join(", ")) };
+        return Ok(format!("先行調査 {} の結果を記録しました: {}{unmet}", a.check, result.label()));
     }
     let state = if a.pass {
         RecordState::Passed
@@ -294,6 +299,9 @@ pub fn run_check(project: &mut Project, a: &CheckArgs) -> Result<String> {
     } else {
         bail!("--pass / --fail / --reset のいずれかを指定してください");
     };
+    if !a.unmet.is_empty() {
+        bail!("--unmet は先行調査の結果（`daihon check spike <spike-id> --no-go|--conditional …`）だけで使えます");
+    }
     let evidence = Evidence { summary: a.reason.clone(), device: a.device.clone(), ..Default::default() };
     if a.foundation {
         let ev = Evidence { target: Some(a.target.clone().unwrap_or_else(|| "product".into())), ..evidence };

@@ -80,6 +80,8 @@ fn check_approve_and_refusals_on_v2() {
     let o = run(tmp.path(), &["check", "spike", "global-hotkey", "--no-go", "--reason", "Wayland で受け取れない"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert!(tmp.path().join("daihon/state/spikes/global-hotkey.json").is_file());
+    // 満たせなかった合格条件がないので、NOUNMET の警告が出る。
+    assert!(stdout(&run(tmp.path(), &["validate"])).contains("V2-STATE-SPIKE-NOUNMET"));
     // 仮想テストの穴つきの失敗。
     let o = run(tmp.path(), &["check", "done-notify", "s1-c1", "--fail", "--reason", "実機では音が鳴らない", "--gap", "s1-c2"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
@@ -169,4 +171,44 @@ fn migrate_and_init_v2() {
     let o = run(fresh.path(), &["validate"]);
     assert!(o.status.success(), "{}", stdout(&o));
     assert!(stdout(&o).contains("V2-CONTENT-TODO"));
+}
+
+#[test]
+fn spike_unmet_criteria_are_recorded_and_unknown_ids_refused() {
+    let tmp = temp_v2();
+    let path = tmp.path().join("daihon/state/spikes/global-hotkey.json");
+    let o = run(tmp.path(), &["check", "spike", "global-hotkey", "--no-go", "--reason", "Wayland で受け取れない", "--unmet", "p1,p2"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(stdout(&o).contains("満たせなかった合格条件: p1, p2"), "{}", stdout(&o));
+    let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(json["result"], "no_go");
+    assert_eq!(json["criteria"]["p1"], "unmet");
+    assert_eq!(json["criteria"]["p2"], "unmet");
+    assert!(json["criteria"].get("p3").is_none());
+    let v = stdout(&run(tmp.path(), &["validate"]));
+    assert!(!v.contains("V2-STATE-SPIKE-NOUNMET"), "{v}");
+
+    // 定義にない合格条件の id は終了コード 1 で断り、状態を変えない。
+    let before = std::fs::read_to_string(&path).unwrap();
+    let o = run(tmp.path(), &["check", "spike", "global-hotkey", "--conditional", "X11 だけ", "--reason", "r", "--unmet", "p1,p9"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("p9"), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(before, std::fs::read_to_string(&path).unwrap());
+
+    // 条件つき可でも書ける（繰り返し指定もできる）。
+    let o = run(tmp.path(), &["check", "spike", "global-hotkey", "--conditional", "X11 だけ", "--reason", "r", "--unmet", "p2", "--unmet", "p3"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(json["result"], "conditional");
+    assert_eq!(json["criteria"]["p2"], "unmet");
+    assert_eq!(json["criteria"]["p3"], "unmet");
+
+    // 可や、先行調査でない記録とは一緒に使えない。
+    let before = std::fs::read_to_string(&path).unwrap();
+    assert!(!run(tmp.path(), &["check", "spike", "global-hotkey", "--go", "--reason", "r", "--unmet", "p1"]).status.success());
+    assert!(!run(tmp.path(), &["check", "done-notify", "s2-c2", "--pass", "--unmet", "p1"]).status.success());
+    assert_eq!(before, std::fs::read_to_string(&path).unwrap());
+
+    let help = stdout(&run(tmp.path(), &["check", "--help"]));
+    assert!(help.contains("--unmet"), "{help}");
 }
