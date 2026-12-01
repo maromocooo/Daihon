@@ -95,6 +95,29 @@ fn hook_event_does_nothing_and_succeeds() {
 }
 
 #[test]
+fn hook_event_never_waits_for_an_open_stdin() {
+    use std::io::Write;
+    let tmp = old_project();
+    let started = std::time::Instant::now();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_daihon"))
+        .args(["hook-event", "claude-stop"])
+        .current_dir(tmp.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Write a payload but keep stdin open.
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(br#"{"cwd":"/nowhere"}"#).unwrap();
+    let o = child.wait_with_output().unwrap();
+    drop(stdin);
+    assert_eq!(o.status.code(), Some(0));
+    assert!(o.stdout.is_empty() && o.stderr.is_empty());
+    assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+}
+
+#[test]
 fn watch_from_a_hook_succeeds_with_guidance() {
     let tmp = old_project();
     // The git post-commit hook of old versions.

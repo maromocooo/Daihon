@@ -588,10 +588,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
 /// Does nothing and exits with 0 so that agent sessions never fail. Antigravity (agy) hooks
 /// expect a JSON reply on stdout, so they get the neutral one ("allow"); nothing else is printed.
 fn hook_event(args: &[String]) -> ExitCode {
-    // Drain stdin (the hook payload) so the caller never sees a broken pipe.
+    // Drain stdin (the hook payload) so the caller never sees a broken pipe, but never wait
+    // for it: a caller that keeps stdin open must not hang the hook. Read on a side thread and
+    // give up after a short while; exiting the process ends the thread.
     if !std::io::IsTerminal::is_terminal(&io::stdin()) {
-        let mut sink = String::new();
-        let _ = io::stdin().read_to_string(&mut sink);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut sink = Vec::new();
+            let _ = io::stdin().read_to_end(&mut sink);
+            let _ = tx.send(());
+        });
+        let _ = rx.recv_timeout(std::time::Duration::from_millis(500));
     }
     match args.first().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
         Some("agy-session-start") => println!("{{}}"),
