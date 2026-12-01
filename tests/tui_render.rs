@@ -333,62 +333,9 @@ status: pending
 }
 
 #[test]
-fn tui_displays_drift_badge_and_banner_when_scenario_stagnates() {
-    use daihon::config::DriftConfig;
-    use daihon::model::ScenarioStatus;
-    use daihon::watcher::WatchRunReport;
-
-    let dir = TempDir::new().unwrap();
-    let scenarios_dir = dir.path().join("scenarios");
-    let state_dir = dir.path().join(".daihon");
-    let runs_dir = state_dir.join("runs");
-    fs::create_dir_all(&scenarios_dir).unwrap();
-    fs::create_dir_all(&runs_dir).unwrap();
-
-    fs::copy(
-        "examples/scenarios/01-rio-herdr-cross-machine.md",
-        scenarios_dir.join("01-rio-herdr-cross-machine.md"),
-    )
-    .unwrap();
-
-    for i in 1..=3 {
-        let rep = WatchRunReport {
-            run_id: format!("20261125-20000{i}-000"),
-            scenario_id: "rio-herdr-cross-machine".to_string(),
-            scenario_path: scenarios_dir.join("01-rio-herdr-cross-machine.md"),
-            watcher_agent: "codex".to_string(),
-            started_at: "2026-11-25T20:00:00+09:00".to_string(),
-            finished_at: "2026-11-25T20:00:10+09:00".to_string(),
-            previous_status: ScenarioStatus::Failed,
-            new_status: ScenarioStatus::Failed,
-            stopped_step: Some(2),
-            stopped_check: Some("s2-c2".to_string()),
-            stopped_reason: Some("未実装".to_string()),
-            step_results: Vec::new(),
-            notified: false,
-            git_head: None,
-            worktree_fingerprint: Some(format!("fp-{i}")),
-            drift: None,
-            report_path: runs_dir.join(format!("20261125-20000{i}-000-rio-herdr-cross-machine.json")),
-        };
-        fs::write(&rep.report_path, serde_json::to_string_pretty(&rep).unwrap()).unwrap();
-    }
-
-    let app = App::load_with_state(&scenarios_dir, &state_dir, DriftConfig::default()).unwrap();
-    let mut terminal = Terminal::new(TestBackend::new(130, 34)).unwrap();
-    terminal.draw(|f| render(f, &app)).unwrap();
-
-    let screen = buffer_to_string(&terminal);
-    assert!(screen.contains("[DRIFT x3]"), "一覧に [DRIFT x3] が出るべき:\n{screen}");
-    assert!(screen.contains("ドリフト検知"), "詳細にドリフト警告が出るべき:\n{screen}");
-}
-
-#[test]
-fn tui_toggles_manual_checks_in_detail_pane_and_renders_watch_abort_banner() {
-    use daihon::config::{DriftConfig, NotifyConfig};
+fn tui_toggles_manual_checks_in_detail_pane_and_writes_back_to_markdown() {
     use daihon::model::ScenarioStatus;
     use daihon::tui::app::FocusPane;
-    use daihon::watcher::drift::record_watch_abort;
 
     let dir = TempDir::new().unwrap();
     let scenarios_dir = dir.path().join("scenarios");
@@ -419,21 +366,7 @@ status: ready_for_manual
     )
     .unwrap();
 
-    // #9: Record a watch abort so TUI shows `[中断]` badge and banner.
-    record_watch_abort(&state_dir, "manual-demo", "codex", true, "usage limit reached").unwrap();
-
-    let notify_cfg = NotifyConfig {
-        dry_run: true,
-        topic: Some("test-topic".to_string()),
-        ..NotifyConfig::default()
-    };
-    let mut app = App::load_with_config(
-        &scenarios_dir,
-        &state_dir,
-        DriftConfig::default(),
-        notify_cfg,
-    )
-    .unwrap();
+    let mut app = App::load(&scenarios_dir).unwrap();
 
     // #10: Jump directly to first unpassed [manual] check (`s1-c2`, index 1).
     app.focus_manual_checks();
@@ -443,17 +376,12 @@ status: ready_for_manual
     let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
     terminal.draw(|f| render(f, &app)).unwrap();
     let before = buffer_to_string(&terminal);
-    assert!(before.contains("[中断]"), "一覧に [中断] バッジが出るべき:\n{before}");
-    assert!(
-        before.contains("前回の見張り実行が中断しました"),
-        "詳細に中断バナーが出るべき:\n{before}"
-    );
     assert!(
         before.contains("▸ [ ] [manual] s1-c2:"),
         "選択中の manual チェックに ▸ カーソルが出るべき:\n{before}"
     );
 
-    // Toggle selected [manual] check -> Passed -> whole scenario transitions to Passed & records dry-run notify!
+    // Toggle selected [manual] check -> Passed -> whole scenario transitions to Passed (no notification: Kantoku's job).
     app.toggle_selected_check_passed();
     assert_eq!(
         app.selected_scenario().unwrap().scenario.front_matter.status,
@@ -461,5 +389,5 @@ status: ready_for_manual
     );
     let saved = fs::read_to_string(&sc_path).unwrap();
     assert!(saved.contains("- [x] [manual] s1-c2:"));
-    assert!(state_dir.join("notifications.jsonl").exists());
+    assert!(!state_dir.join("notifications.jsonl").exists());
 }

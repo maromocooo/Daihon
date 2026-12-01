@@ -14,7 +14,6 @@ use crossterm::terminal::{
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
-use crate::config::HarnessConfig;
 use crate::model::{CheckState, Priority};
 use crate::tui::app::{App, FocusPane};
 
@@ -30,14 +29,8 @@ impl Drop for TerminalGuard {
 /// Launches the interactive minimal scenario TUI for `scenarios_dir`: browse the script and
 /// its progress, and record what a human verified on a real device (no registration screens;
 /// writing scenarios belongs to Sakka).
-pub fn run_tui(workdir: &Path, scenarios_dir: &Path, config: &HarnessConfig) -> Result<()> {
-    let state_dir = config.resolve_state_dir(workdir);
-    let mut app = App::load_with_config(
-        scenarios_dir,
-        &state_dir,
-        config.drift.clone(),
-        config.notify.clone(),
-    )?;
+pub fn run_tui(scenarios_dir: &Path) -> Result<()> {
+    let mut app = App::load(scenarios_dir)?;
 
     enable_raw_mode()?;
     let mut stdout = io::stdout();

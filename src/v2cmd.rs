@@ -22,13 +22,6 @@ pub fn open_if_v2(root: &Path) -> Option<Project> {
     }
 }
 
-/// v2 の台本で、v1 専用のコマンドを断るときの文。
-pub fn v1_only_message(command: &str) -> String {
-    format!(
-        "`daihon {command}` は v1 の台本（scenarios/*.md）向けです。v2 の台本では、見張り・修正ループ・通知は Kantoku、シナリオの登録は Sakka を使ってください（状態の確認は `daihon status`、人の確認の記録は `daihon check`）"
-    )
-}
-
 /// 形式チェックの結果を表示する。戻り値はエラーがないか。
 pub fn print_report(project: &Project, report: &Report, as_json: bool) -> bool {
     if as_json {

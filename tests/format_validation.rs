@@ -207,3 +207,29 @@ fn cli_validate_exits_zero_for_samples_and_nonzero_for_broken_file() {
         "壊れたシナリオでは非ゼロで終了するべき"
     );
 }
+
+#[test]
+fn scenario_hosts_field_parses_and_validates() {
+    let md = r#"---
+id: multi-host-check
+title: マルチホスト検証
+priority: P0
+status: pending
+hosts:
+  - mac-studio
+  - ubuntu-4090
+---
+
+## 概要
+複数マシンにまたがるシナリオ。
+
+## ステップ
+
+### Step 1: 疎通
+- status: pending
+
+- [ ] [auto] s1-c1: 両ホストへ SSH できる
+"#;
+    let sc = daihon::model::validate_str(md, None).expect("hosts front matter should validate");
+    assert_eq!(sc.front_matter.hosts, vec!["mac-studio", "ubuntu-4090"]);
+}

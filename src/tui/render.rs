@@ -7,7 +7,6 @@ use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wra
 use crate::model::scenario::{CheckState, Scenario, ScenarioStatus, StepStatus, VerifyMode};
 use crate::model::store::TreeEntry;
 use crate::tui::app::{App, ChildrenSummary, FocusPane};
-use crate::watcher::drift::{DriftSummary, WatchAbortRecord};
 
 pub fn render(frame: &mut Frame, app: &App) {
     let vertical = Layout::default()
@@ -114,26 +113,6 @@ fn render_scenario_list(frame: &mut Frame, app: &App, area: Rect) {
                     Style::default().fg(Color::Yellow),
                 ));
             }
-            if entry.blocked_by_parent.is_none()
-                && let Some(drift) = app.drift_for(&sc.front_matter.id)
-                && drift.is_drifting
-            {
-                header_spans.push(Span::styled(
-                    format!("[DRIFT x{}] ", drift.consecutive_same_stop),
-                    Style::default()
-                        .fg(Color::Magenta)
-                        .add_modifier(Modifier::BOLD),
-                ));
-            }
-            if app.abort_for(&sc.front_matter.id).is_some() {
-                header_spans.push(Span::styled(
-                    "[中断] ",
-                    Style::default()
-                        .fg(Color::Yellow)
-                        .add_modifier(Modifier::BOLD),
-                ));
-            }
-
             let header_line = Line::from(header_spans.clone());
             let title_text = sc.front_matter.title.clone();
             let title_width = Span::raw(title_text.as_str()).width();
@@ -210,8 +189,6 @@ fn render_scenario_detail(frame: &mut Frame, app: &App, area: Rect) {
     let children_summary = app.children_summary_for(&sc.front_matter.id);
     let (raw_lines, selected_raw_line) = build_detail_lines(
         entry,
-        app.drift_for(&sc.front_matter.id),
-        app.abort_for(&sc.front_matter.id),
         &children_summary,
         detail_focused,
         app.selected_check,
@@ -248,8 +225,6 @@ fn render_scenario_detail(frame: &mut Frame, app: &App, area: Rect) {
 
 fn build_detail_lines(
     entry: &TreeEntry,
-    drift: Option<&DriftSummary>,
-    abort: Option<&WatchAbortRecord>,
     children: &ChildrenSummary,
     detail_focused: bool,
     selected_check: usize,
@@ -332,39 +307,9 @@ fn build_detail_lines(
         lines.push(Line::raw(""));
         lines.push(Line::from(Span::styled(
             format!(
-                "⏳ 親シナリオ `{blocker}` が未通過のため待機中（親が通過すると自動で見張り対象になります）"
+                "⏳ 親シナリオ `{blocker}` が未通過のため待機中"
             ),
             Style::default().fg(Color::Yellow),
-        )));
-    } else if let Some(d) = drift
-        && d.is_drifting
-    {
-        lines.push(Line::raw(""));
-        lines.push(Line::from(Span::styled(
-            format!("⚠ ドリフト検知: {}", d.reason),
-            Style::default()
-                .fg(Color::Magenta)
-                .add_modifier(Modifier::BOLD),
-        )));
-    }
-
-    if let Some(ab) = abort {
-        lines.push(Line::raw(""));
-        let kind_hint = if ab.is_rate_limit {
-            "上限/タイムアウト"
-        } else {
-            "エラー"
-        };
-        lines.push(Line::from(Span::styled(
-            format!(
-                "⚠ 前回の見張り実行が中断しました ({} / {kind_hint} / {}): {}",
-                ab.watcher_agent,
-                ab.failed_at,
-                ab.error.lines().next().unwrap_or("")
-            ),
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
         )));
     }
 

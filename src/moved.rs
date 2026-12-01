@@ -23,6 +23,18 @@ pub fn guidance(command: &str, args: &[String]) -> Option<(String, bool)> {
         "togaki" => {
             "`daihon togaki` は Sakka に移りました（ト書きは v2 では要件・シナリオとして Sakka が書きます）。\n代わりに: sakka add \"…\"（対話で書くなら sakka write）".to_string()
         }
+        "watch" => {
+            "`daihon watch` は Kantoku に移りました（見張りとデーモンは Kantoku に一本化しました）。\n代わりに: kantoku watch --root .（定期的に見張るなら kantoku watch --root . --interval 15m、常駐は kantoku daemon）".to_string()
+        }
+        "fix" => {
+            "`daihon fix` は Kantoku に移りました（修正ループは Kantoku が受け持ちます）。\n代わりに: kantoku fix（進み具合の確認は daihon status）".to_string()
+        }
+        "notify" => {
+            "`daihon notify` は Kantoku に移りました（知らせは Kantoku が受け持ちます）。\n代わりに: kantoku notify --root .（人の確認リストを知らせるなら kantoku manual --root . --notify）".to_string()
+        }
+        "hook" => {
+            "`daihon hook` は Kantoku に移りました（コミットのたびの見張りは Kantoku の見張りとデーモンが受け持ちます）。\n代わりに: kantoku watch --root . --interval 15m（git の post-commit に残っている `daihon watch` の行は消して構いません）".to_string()
+        }
         _ => return None,
     };
     Some((text, looks_like_hook(command, args)))
@@ -43,8 +55,13 @@ pub fn run(command: &str, args: &[String]) -> ExitCode {
     }
 }
 
-fn looks_like_hook(_command: &str, _args: &[String]) -> bool {
-    false
+/// Forms that only hooks used: the git post-commit hook ran `daihon watch --background
+/// --if-changed`, and the background watcher re-ran itself with `--if-changed`.
+fn looks_like_hook(command: &str, args: &[String]) -> bool {
+    command == "watch"
+        && args
+            .iter()
+            .any(|a| matches!(a.as_str(), "--background" | "--if-changed"))
 }
 
 /// Old Daihon marked processes it spawned itself with `DAIHON_INTERNAL_RUN=1`.
