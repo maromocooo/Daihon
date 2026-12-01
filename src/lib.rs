@@ -1,9 +1,10 @@
 pub mod config;
 pub mod dev_loop;
 pub mod integrations;
-pub mod model;
+pub use daihon_core::model;
 pub mod notify;
 pub mod register;
 pub mod runner;
 pub mod tui;
+pub mod v2cmd;
 pub mod watcher;

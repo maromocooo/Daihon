@@ -1,0 +1,167 @@
+//! `daihon` CLI の v2 対応（validate・status・check・approve・diff・spec・migrate・init）のテスト。
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use tempfile::TempDir;
+
+fn bin() -> &'static str {
+    env!("CARGO_BIN_EXE_daihon")
+}
+
+fn run(dir: &Path, args: &[&str]) -> Output {
+    Command::new(bin()).args(args).current_dir(dir).output().expect("run daihon")
+}
+
+fn stdout(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let dest = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_dir(&entry.path(), &dest);
+        } else {
+            std::fs::copy(entry.path(), &dest).unwrap();
+        }
+    }
+}
+
+fn examples() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples")
+}
+
+fn temp_v2() -> TempDir {
+    let tmp = TempDir::new().unwrap();
+    copy_dir(&examples().join("v2"), tmp.path());
+    tmp
+}
+
+#[test]
+fn validate_and_status_on_examples_v2() {
+    let tmp = temp_v2();
+    let o = run(tmp.path(), &["validate"]);
+    assert!(o.status.success(), "{}", stdout(&o));
+    assert!(stdout(&o).contains("エラー 0 件、警告 2 件"), "{}", stdout(&o));
+    // パスを指定しても v2 として検証する（ファイルならそのファイルの指摘だけ）。
+    let o = run(tmp.path(), &["validate", "daihon/scenarios.md"]);
+    assert!(stdout(&o).contains("V2-LIST-RISK-NOSPIKE") && !stdout(&o).contains("V2-STATE-SCRIPT"), "{}", stdout(&o));
+
+    let o = run(tmp.path(), &["status"]);
+    let text = stdout(&o);
+    assert!(text.contains("session-start  作業中"), "{text}");
+    assert!(text.contains("hotkey-resume  未検証  @solo-dev"), "{text}");
+    assert!(text.contains("依存待ち: spike:global-hotkey"), "{text}");
+    assert!(text.find("\n見送り\n").unwrap() < text.find("\nペルソナ\n").unwrap(), "{text}");
+    assert!(text.contains("two-machine-dev  2 台のマシンを行き来する人  — 承認後に変更あり"), "{text}");
+
+    let o = run(tmp.path(), &["status", "--json"]);
+    let json: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let dn = json["scenarios"].as_array().unwrap().iter().find(|s| s["id"] == "done-notify").unwrap();
+    let s1 = &dn["steps"][0]["checks"];
+    assert_eq!(s1[1]["record"]["evidence"]["script"], "daihon/state/scripts/done-notify/s1-c2.sh");
+    assert_eq!(s1[2]["record"]["evidence"]["probability"], 0.97);
+    assert_eq!(s1[0]["foundation"]["by"], "human");
+}
+
+#[test]
+fn check_approve_and_refusals_on_v2() {
+    let tmp = temp_v2();
+    let o = run(tmp.path(), &["check", "done-notify", "s2-c2", "--pass", "--device", "内蔵ディスプレイ"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let state = std::fs::read_to_string(tmp.path().join("daihon/state/scenarios/done-notify.json")).unwrap();
+    assert!(state.contains("\"by\": \"human\"") && state.contains("内蔵ディスプレイ"));
+    // manual の [foundation] でないチェックの土台確認は断る。
+    assert!(!run(tmp.path(), &["check", "done-notify", "s2-c2", "--foundation", "--pass"]).status.success());
+    // 先行調査。
+    let o = run(tmp.path(), &["check", "spike", "global-hotkey", "--no-go", "--reason", "Wayland で受け取れない"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(tmp.path().join("daihon/state/spikes/global-hotkey.json").is_file());
+    // 仮想テストの穴つきの失敗。
+    let o = run(tmp.path(), &["check", "done-notify", "s1-c1", "--fail", "--reason", "実機では音が鳴らない", "--gap", "s1-c2"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(std::fs::read_to_string(tmp.path().join("daihon/state/scenarios/done-notify.json")).unwrap().contains("virtual_gaps"));
+
+    let before = std::fs::read_to_string(tmp.path().join("daihon/state/approvals.json")).unwrap();
+    let o = run(tmp.path(), &["approve", "persona", "nobody"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("nobody"));
+    assert_eq!(before, std::fs::read_to_string(tmp.path().join("daihon/state/approvals.json")).unwrap());
+    assert!(run(tmp.path(), &["approve", "persona", "two-machine-dev"]).status.success());
+    assert!(stdout(&run(tmp.path(), &["status"])).contains("two-machine-dev  2 台のマシンを行き来する人  — 承認済み"));
+
+    for cmd in [&["watch"][..], &["fix"], &["register", "x", "--yes"], &["togaki", "x"]] {
+        let o = run(tmp.path(), cmd);
+        assert!(!o.status.success());
+        assert!(String::from_utf8_lossy(&o.stderr).contains("Kantoku"), "{cmd:?}");
+    }
+    let ctx = stdout(&run(tmp.path(), &["context", "--scenario", "session-start", "--for", "yakusha"]));
+    assert!(ctx.contains("ひとりで開発する人") && !ctx.contains("sample-cli init"), "{ctx}");
+    assert!(stdout(&run(tmp.path(), &["spec"])).contains("# 台本の形式仕様（v1・v2）"));
+}
+
+#[test]
+fn diff_against_git_ref() {
+    let tmp = temp_v2();
+    let git = |args: &[&str]| {
+        let ok = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .current_dir(tmp.path())
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "base"]);
+    let o = run(tmp.path(), &["diff", "--since", "HEAD"]);
+    assert!(o.status.success());
+    assert!(stdout(&o).contains("変更なし"), "{}", stdout(&o));
+    let list = tmp.path().join("daihon/scenarios.md");
+    let text = std::fs::read_to_string(&list).unwrap();
+    std::fs::write(&list, text.replace("## 見送り", "- `session-rename` [P3] @solo-dev: セッションの名前を後から変える\n\n## 見送り")).unwrap();
+    let o = run(tmp.path(), &["diff", "--since", "HEAD"]);
+    assert_eq!(stdout(&o).trim(), "+ session-rename [P3] @solo-dev: セッションの名前を後から変える");
+}
+
+#[test]
+fn v1_status_keeps_rows_and_adds_steps() {
+    let o = run(&examples(), &["status", "--json"]);
+    assert!(o.status.success());
+    let rows: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let rio = rows.as_array().unwrap().iter().find(|r| r["id"] == "rio-herdr-cross-machine").unwrap();
+    assert_eq!(rio["status"], "failed");
+    assert_eq!(rio["passed_steps"], 1);
+    assert_eq!(rio["steps"][0]["checks"][0]["record"]["by"], "legacy");
+    assert_eq!(rio["steps"][0]["checks"][0]["record"]["evidence"]["source"], "scenarios/01-rio-herdr-cross-machine.md");
+    let text = stdout(&run(&examples(), &["status"]));
+    assert!(text.contains("rio-herdr-cross-machine  止まっている"), "{text}");
+}
+
+#[test]
+fn migrate_and_init_v2() {
+    let tmp = TempDir::new().unwrap();
+    copy_dir(&examples().join("scenarios"), &tmp.path().join("scenarios"));
+    let o = run(tmp.path(), &["migrate", "--project", "sample", "--dry-run"]);
+    assert!(o.status.success() && stdout(&o).contains("作る予定: daihon/spec.md"), "{}", stdout(&o));
+    assert!(!tmp.path().join("daihon").exists());
+    assert!(run(tmp.path(), &["migrate", "--project", "sample"]).status.success());
+    let o = run(tmp.path(), &["validate"]);
+    assert!(stdout(&o).contains("V2-CHECK-ARROW") && stdout(&o).contains("V2-LAYOUT-V1-LEFTOVER"), "{}", stdout(&o));
+    assert!(!run(tmp.path(), &["migrate"]).status.success(), "2 回目は断る");
+
+    let fresh = TempDir::new().unwrap();
+    let o = run(fresh.path(), &["init", "--v2", "--project", "my-app", "--no-gitignore"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let cfg = std::fs::read_to_string(fresh.path().join(".daihon.toml")).unwrap();
+    assert!(cfg.contains("script_dir = \"daihon\""));
+    let o = run(fresh.path(), &["validate"]);
+    assert!(o.status.success(), "{}", stdout(&o));
+    assert!(stdout(&o).contains("V2-CONTENT-TODO"));
+}

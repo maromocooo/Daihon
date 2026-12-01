@@ -23,6 +23,7 @@ use daihon::notify::{NotificationPayload, build_notifier, resolve_topic};
 use daihon::register::{propose_registration, propose_togaki, save_registration};
 use daihon::runner::{AgentKind, build_runner};
 use daihon::tui::run_tui;
+use daihon::v2cmd;
 use daihon::watcher::drift::{
     DriftSummary, WatchAbortRecord, analyze_scenario_drift, compute_worktree_fingerprint,
     load_watch_abort, render_agent_context,
@@ -75,11 +76,23 @@ enum Commands {
         /// .gitignore への `.daihon/` 自動追記をスキップする
         #[arg(long)]
         no_gitignore: bool,
+
+        /// v2 の台本の雛形（spec.md・scenarios.md）を台本ディレクトリ（script_dir）に作る
+        #[arg(long)]
+        v2: bool,
+
+        /// v2: プロジェクトの id（kebab-case。既定: ディレクトリ名）
+        #[arg(long, requires = "v2")]
+        project: Option<String>,
+
+        /// v2: プロジェクトの表示名
+        #[arg(long, requires = "v2")]
+        title: Option<String>,
     },
 
-    /// シナリオファイルの保存形式と状態整合性をチェックする（段階1）
+    /// 台本の形式と状態の整合性をチェックする（v1・v2。v2 は script_dir を自動で判定）
     Validate {
-        /// 検証対象のファイルまたはディレクトリ（既定: 設定の scenarios_dir）
+        /// 検証対象のファイルまたはディレクトリ（既定: v2 の script_dir、なければ v1 の scenarios_dir）
         path: Option<PathBuf>,
 
         /// 結果を JSON 形式で出力する
@@ -94,7 +107,7 @@ enum Commands {
         dir: Option<PathBuf>,
     },
 
-    /// シナリオ一覧と通過状況・ドリフト状態を非対話テキストまたは JSON で表示する（段階2）
+    /// シナリオ一覧と通過状況を表示する（v2: ペルソナ・シナリオ 1 行・進み具合・根拠・先行調査・人の確認・未仕分けの発見）
     Status {
         /// シナリオディレクトリ（既定: 設定の scenarios_dir）
         #[arg(long)]
@@ -105,11 +118,27 @@ enum Commands {
         json: bool,
     },
 
-    /// 開発役エージェントへ渡すための簡潔な現在地・ドリフト要約を出力する
+    /// 開発役エージェントへ渡す現在地を出力する（v2: 作業エージェント向け・Yakusha 向けの抜き出し）
     Context {
         /// シナリオディレクトリ（既定: 設定の scenarios_dir）
         #[arg(long)]
         dir: Option<PathBuf>,
+
+        /// 対象のシナリオ ID（v2。省略時は次に着手するシナリオ）
+        #[arg(long)]
+        scenario: Option<String>,
+
+        /// 誰に渡すか（worker = 作業エージェント | yakusha = ペルソナ役。v2）
+        #[arg(long = "for", default_value = "worker")]
+        audience: String,
+
+        /// Yakusha が演じるペルソナ（省略時はシナリオの主なペルソナ）
+        #[arg(long)]
+        persona: Option<String>,
+
+        /// JSON 形式で出力する（v2）
+        #[arg(long)]
+        json: bool,
     },
 
     /// 自然言語からシナリオを構造化し、重複・優先度案を確認して登録する（段階3）
@@ -229,12 +258,12 @@ enum Commands {
         daemon_status: bool,
     },
 
-    /// チェック項目（主に [manual]）の状態を手動で更新する
+    /// 人が実機で確かめた結果を記録する（v2: state/ に by: human で記録。`daihon check spike <id> --go` で先行調査の結果）
     Check {
-        /// 対象のシナリオ ID
+        /// 対象のシナリオ ID（先行調査の結果を記録するときは `spike`）
         scenario_id: String,
 
-        /// 対象のチェック項目 ID（例: s1-c3）
+        /// 対象のチェック項目 ID（例: s1-c3）、または先行調査の ID
         check_id: String,
 
         /// 通過（[x]）にする
@@ -249,7 +278,7 @@ enum Commands {
         #[arg(long, conflicts_with_all = ["pass", "fail"])]
         reset: bool,
 
-        /// 失敗時の理由メモ
+        /// 失敗時の理由メモ（先行調査では根拠）
         #[arg(long)]
         reason: Option<String>,
 
@@ -260,6 +289,73 @@ enum Commands {
         /// 通知をドライラン記録のみにする
         #[arg(long)]
         dry_run_notify: bool,
+
+        /// v2: 確かめた人（既定: owner。人名は書かない）
+        #[arg(long)]
+        actor: Option<String>,
+
+        /// v2: 実機の説明（例: 内蔵キーボード）
+        #[arg(long)]
+        device: Option<String>,
+
+        /// v2: 土台確認として記録する（[foundation] のチェックだけ）
+        #[arg(long)]
+        foundation: bool,
+
+        /// v2: 土台確認で何を確かめたか（先行調査の箱のパス。既定: product）
+        #[arg(long, requires = "foundation")]
+        target: Option<String>,
+
+        /// v2: 仮想で通ったのに実機で落ちた記録を残す（仮想側のチェック ID。--fail と一緒に）
+        #[arg(long, requires = "fail")]
+        gap: Option<String>,
+
+        /// v2: 先行調査の結果「可」
+        #[arg(long, conflicts_with_all = ["no_go", "conditional", "pass", "fail", "reset"])]
+        go: bool,
+
+        /// v2: 先行調査の結果「条件つき可」（値は条件）
+        #[arg(long, conflicts_with_all = ["go", "no_go", "pass", "fail", "reset"])]
+        conditional: Option<String>,
+
+        /// v2: 先行調査の結果「不可」
+        #[arg(long, conflicts_with_all = ["go", "conditional", "pass", "fail", "reset"])]
+        no_go: bool,
+
+        /// v2: 先行調査の再現できる箱の場所
+        #[arg(long = "box")]
+        box_path: Option<String>,
+    },
+
+    /// 承認を記録する（v2。人だけが使う）
+    Approve {
+        #[command(subcommand)]
+        action: ApproveAction,
+    },
+
+    /// 2 つの時点の台本を一覧レベルで比べる（v2。既定: HEAD と作業ツリー）
+    Diff {
+        /// 比べる古い時点（git の ref）
+        #[arg(long, default_value = "HEAD")]
+        since: String,
+
+        /// JSON 形式で出力する
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// 台本の形式仕様（docs/scenario-format.md）を出力する
+    Spec,
+
+    /// v1 の台本（scenarios/*.md）から v2 の台本を作る（v1 のファイルは消さない）
+    Migrate {
+        /// プロジェクトの id（kebab-case。既定: ディレクトリ名）
+        #[arg(long)]
+        project: Option<String>,
+
+        /// 書かずに、作るファイルと注意だけを表示する
+        #[arg(long)]
+        dry_run: bool,
     },
 
     /// git post-commit フック等を設置する（段階4）
@@ -347,6 +443,19 @@ enum Commands {
 }
 
 #[derive(Debug, Subcommand)]
+enum ApproveAction {
+    /// ペルソナを承認する（中身のハッシュを記録する。変わったら未承認に戻る）
+    Persona {
+        /// ペルソナの ID
+        id: String,
+
+        /// 承認した人（既定: owner。人名は書かない）
+        #[arg(long, default_value = "owner")]
+        by: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 enum HookAction {
     /// git の post-commit フックにバックグラウンド見張りを設置する
     Install {
@@ -388,6 +497,9 @@ struct StatusSummaryRow {
     last_checked_at: Option<String>,
     last_checked_by: Option<String>,
     path: PathBuf,
+    /// daihon-core で導出したステップとチェック（根拠つき）。v1 の行に足した欄。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    steps: Vec<daihon_core::derive::StepView>,
 }
 
 fn main() -> ExitCode {
@@ -439,10 +551,16 @@ fn run(cli: Cli) -> Result<ExitCode> {
             developer,
             watcher,
             no_gitignore,
+            v2,
+            project,
+            title,
         } => {
             fs::create_dir_all(&workdir).with_context(|| {
                 format!("作業ディレクトリを作成できません: {}", workdir.display())
             })?;
+            if v2 {
+                return cmd_init_v2(&workdir, force, register, developer, watcher, no_gitignore, project, title);
+            }
             let cfg_path = workdir.join(DEFAULT_CONFIG_FILE);
             if cfg_path.exists() && !force {
                 println!(
@@ -474,24 +592,57 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
 
         Commands::Validate { path, json } => {
+            let v2_target = match &path {
+                Some(p) => {
+                    let abs = if p.is_absolute() { p.clone() } else { workdir.join(p) };
+                    daihon_core::find_v2_dir(&abs).map(|_| abs)
+                }
+                None => v2cmd::open_if_v2(&workdir).map(|_| workdir.clone()),
+            };
+            if let Some(target) = v2_target {
+                let project = if path.is_some() {
+                    daihon_core::Project::open_path(&target)?
+                } else {
+                    daihon_core::Project::open(&target)?
+                };
+                let ok = v2cmd::print_report(&project, &project.report, json);
+                return Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE });
+            }
             let target = config.resolve_scenarios_dir(&workdir, path.as_deref());
             Ok(cmd_validate(&target, json))
         }
 
         Commands::Tui { dir } => {
+            if dir.is_none() && v2cmd::open_if_v2(&workdir).is_some() {
+                bail!("TUI は v2 の台本にまだ対応していません。`daihon status` を使ってください");
+            }
             let scenarios_dir = config.resolve_scenarios_dir(&workdir, dir.as_deref());
             run_tui(&workdir, &scenarios_dir, &config)?;
             Ok(ExitCode::SUCCESS)
         }
 
         Commands::Status { dir, json } => {
+            if dir.is_none()
+                && let Some(project) = v2cmd::open_if_v2(&workdir)
+            {
+                v2cmd::print_status(&project, json);
+                return Ok(ExitCode::SUCCESS);
+            }
             let scenarios_dir = config.resolve_scenarios_dir(&workdir, dir.as_deref());
             let state_dir = config.resolve_state_dir(&workdir);
             cmd_status(&scenarios_dir, &state_dir, &config.drift, json)?;
             Ok(ExitCode::SUCCESS)
         }
 
-        Commands::Context { dir } => {
+        Commands::Context { dir, scenario, audience, persona, json } => {
+            let v2_project = if dir.is_none() { v2cmd::open_if_v2(&workdir) } else { None };
+            if v2_project.is_some() || scenario.is_some() || audience != "worker" {
+                let project = match v2_project {
+                    Some(p) => p,
+                    None => daihon_core::Project::open(&workdir)?,
+                };
+                return cmd_context_core(&project, scenario, &audience, persona.as_deref(), json);
+            }
             let scenarios_dir = config.resolve_scenarios_dir(&workdir, dir.as_deref());
             let state_dir = config.resolve_state_dir(&workdir);
             let ctx = render_agent_context(&scenarios_dir, &state_dir, &config.drift)?;
@@ -511,6 +662,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             yes,
             dry_run,
         } => {
+            if v2cmd::open_if_v2(&workdir).is_some() {
+                bail!("{}", v2cmd::v1_only_message("register"));
+            }
             if parent.is_none() && attach_step.is_some() {
                 bail!("`--attach-step` は `--parent <親ID>`（または `daihon togaki`）と一緒に指定してください");
             }
@@ -541,6 +695,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             yes,
             dry_run,
         } => {
+            if v2cmd::open_if_v2(&workdir).is_some() {
+                bail!("{}", v2cmd::v1_only_message("togaki"));
+            }
             let scenarios_dir = config.resolve_scenarios_dir(&workdir, dir.as_deref());
             let (resolved_parent, resolved_text) =
                 resolve_togaki_cli_args(&scenarios_dir, parent, first, second)?;
@@ -571,6 +728,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             stop,
             daemon_status: show_daemon_status,
         } => {
+            if v2cmd::open_if_v2(&workdir).is_some() {
+                bail!("{}", v2cmd::v1_only_message("watch"));
+            }
             let scenarios_dir = config.resolve_scenarios_dir(&workdir, dir.as_deref());
             let state_dir = config.resolve_state_dir(&workdir);
 
@@ -693,7 +853,42 @@ fn run(cli: Cli) -> Result<ExitCode> {
             reason,
             dir,
             dry_run_notify,
+            actor,
+            device,
+            foundation,
+            target,
+            gap,
+            go,
+            conditional,
+            no_go,
+            box_path,
         } => {
+            if dir.is_none()
+                && let Some(mut project) = v2cmd::open_if_v2(&workdir)
+            {
+                let args = v2cmd::CheckArgs {
+                    scenario: scenario_id,
+                    check: check_id,
+                    pass,
+                    fail,
+                    reset,
+                    reason,
+                    actor,
+                    device,
+                    foundation,
+                    target,
+                    gap,
+                    go,
+                    conditional,
+                    no_go,
+                    r#box: box_path,
+                };
+                println!("{}", v2cmd::run_check(&mut project, &args)?);
+                return Ok(ExitCode::SUCCESS);
+            }
+            if foundation || gap.is_some() || go || no_go || conditional.is_some() {
+                bail!("--foundation・--gap・--go・--conditional・--no-go は v2 の台本だけで使えます");
+            }
             let new_state = if pass {
                 CheckState::Passed
             } else if fail {
@@ -733,6 +928,25 @@ fn run(cli: Cli) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
 
+        Commands::Approve { action } => match action {
+            ApproveAction::Persona { id, by } => {
+                let mut project = v2cmd::open_if_v2(&workdir)
+                    .ok_or_else(|| anyhow::anyhow!("ペルソナの承認は v2 の台本だけで使えます"))?;
+                project.approve_persona(&id, &by, None)?;
+                println!("ペルソナ `{id}` を承認しました（中身が変わったら未承認に戻ります）");
+                Ok(ExitCode::SUCCESS)
+            }
+        },
+
+        Commands::Diff { since, json } => cmd_diff(&workdir, &since, json),
+
+        Commands::Spec => {
+            print!("{}", daihon_core::SPEC_MARKDOWN);
+            Ok(ExitCode::SUCCESS)
+        }
+
+        Commands::Migrate { project, dry_run } => cmd_migrate(&workdir, project, dry_run),
+
         Commands::Hook { action } => match action {
             HookAction::Install { bin } => {
                 let path = install_post_commit_hook(&workdir, &bin)?;
@@ -753,6 +967,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             allow_same_agent,
             dry_run_notify,
         } => {
+            if v2cmd::open_if_v2(&workdir).is_some() {
+                bail!("{}", v2cmd::v1_only_message("fix"));
+            }
             let scenarios_dir = config.resolve_scenarios_dir(&workdir, dir.as_deref());
             let state_dir = config.resolve_state_dir(&workdir);
             let dev_kind = developer.unwrap_or(config.agents.developer);
@@ -1101,7 +1318,18 @@ fn cmd_status(
             last_checked_at: sc.front_matter.last_checked_at,
             last_checked_by: sc.front_matter.last_checked_by,
             path: entry.loaded.path,
+            steps: Vec::new(),
         });
+    }
+
+    // daihon-core の導出（根拠つき）を足す。
+    let core_report = core_v1_report(scenarios_dir);
+    if let Some(report) = &core_report {
+        for row in &mut rows {
+            if let Some(v) = report.scenario(&row.id) {
+                row.steps = v.steps.clone();
+            }
+        }
     }
 
     if as_json {
@@ -1114,6 +1342,30 @@ fn cmd_status(
             "シナリオはまだ登録されていません（{}）",
             scenarios_dir.display()
         );
+        return Ok(());
+    }
+
+    if let Some(report) = &core_report {
+        print!("{}", v2cmd::render_status(report));
+        let notes: Vec<String> = rows
+            .iter()
+            .filter_map(|row| {
+                let drift = row.drift.as_ref().filter(|d| d.is_drifting).map(|d| format!("[DRIFT x{}]", d.consecutive_same_stop));
+                let abort = row.watch_abort.as_ref().map(|ab| format!("[見張り中断: {}]", ab.watcher_agent));
+                let parts: Vec<String> = drift.into_iter().chain(abort).collect();
+                (!parts.is_empty()).then(|| format!("  {} {}", row.id, parts.join(" ")))
+            })
+            .collect();
+        if !notes.is_empty() {
+            println!("\n見張りの注意");
+            for n in notes {
+                println!("{n}");
+            }
+        }
+        let next_task = state_dir.join("NEXT_TASK.md");
+        if next_task.exists() && rows.iter().any(|r| r.status == ScenarioStatus::Failed) {
+            println!("\n次の優先タスク要約: {}", next_task.display());
+        }
         return Ok(());
     }
 
@@ -1630,4 +1882,144 @@ mod tests {
         assert!(toml.contains("watcher = \"codex\""));
         assert!(toml.contains("developer_timeout_secs = 900"));
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cmd_init_v2(
+    workdir: &Path,
+    force: bool,
+    register: Option<AgentKind>,
+    developer: Option<AgentKind>,
+    watcher: Option<AgentKind>,
+    no_gitignore: bool,
+    project: Option<String>,
+    title: Option<String>,
+) -> Result<ExitCode> {
+    let cfg_path = workdir.join(DEFAULT_CONFIG_FILE);
+    if cfg_path.exists() && !force {
+        println!("既存の設定ファイルを維持しました: {}（上書きは --force）", cfg_path.display());
+    } else {
+        let reg = register.unwrap_or(AgentKind::Agy);
+        let dev = developer.unwrap_or(AgentKind::Agy);
+        let wat = watcher.unwrap_or(if dev == AgentKind::Codex { AgentKind::Agy } else { AgentKind::Codex });
+        let toml = v2cmd::with_script_dir(
+            &HarnessConfig::render_init_toml(reg, dev, wat),
+            daihon_core::config::DEFAULT_SCRIPT_DIR,
+        );
+        fs::write(&cfg_path, toml)?;
+        println!("設定ファイルを作成しました: {}", cfg_path.display());
+    }
+    let core_cfg = daihon_core::CoreConfig::load(&daihon_core::FsSource::new(workdir));
+    let dir_name = fs::canonicalize(workdir)
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "project".into());
+    let project_id = project.unwrap_or_else(|| daihon_core::scaffold::kebab_from(&dir_name));
+    let scaffold = daihon_core::scaffold::init_v2(&core_cfg.script_dir, &project_id, title.as_deref())?;
+    let written = daihon_core::scaffold::write_scaffold(workdir, &scaffold, false)?;
+    for path in written {
+        println!("作成しました: {}", path.display());
+    }
+    if !no_gitignore && ensure_gitignore_has_daihon(workdir)? {
+        println!(".gitignore に `.daihon/` を追記しました: {}", workdir.join(".gitignore").display());
+    }
+    for note in scaffold.notes {
+        println!("次に: {note}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_context_core(
+    project: &daihon_core::Project,
+    scenario: Option<String>,
+    audience: &str,
+    persona: Option<&str>,
+    json: bool,
+) -> Result<ExitCode> {
+    let sid = match scenario {
+        Some(s) => s,
+        None => daihon_core::next_actionable(&project.script)
+            .ok_or_else(|| anyhow::anyhow!("着手できるシナリオがありません（--scenario で指定できます）"))?,
+    };
+    match audience {
+        "worker" => {
+            let ctx = daihon_core::worker_context(&project.script, &sid)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&ctx)?);
+            } else {
+                print!("{}", ctx.render_markdown());
+            }
+        }
+        "yakusha" => {
+            let ctx = daihon_core::yakusha_context(&project.script, &sid, persona)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&ctx)?);
+            } else {
+                print!("{}", ctx.render_markdown());
+            }
+        }
+        other => bail!("--for は worker か yakusha です（実際: {other}）"),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_diff(workdir: &Path, since: &str, json: bool) -> Result<ExitCode> {
+    let project = v2cmd::open_if_v2(workdir)
+        .ok_or_else(|| anyhow::anyhow!("`daihon diff` は v2 の台本だけで使えます"))?;
+    let mem = v2cmd::git_source_at(workdir, since, &project.script.dir)?;
+    let old = match daihon_core::Project::load(&mem) {
+        Ok(p) if p.version() == daihon_core::Version::V2 => p,
+        _ => v2cmd::empty_script(&project.script.dir),
+    };
+    let entries = daihon_core::diff(&old.script, &project.script);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&entries)?);
+    } else if entries.is_empty() {
+        println!("変更なし（{since} と比べて）");
+    } else {
+        print!("{}", daihon_core::render_diff(&entries));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_migrate(workdir: &Path, project: Option<String>, dry_run: bool) -> Result<ExitCode> {
+    if v2cmd::open_if_v2(workdir).is_some() {
+        bail!("すでに v2 の台本があります（移行は v1 のプロジェクトだけ）");
+    }
+    let v1 = daihon_core::Project::open(workdir)?;
+    if v1.version() != daihon_core::Version::V1 {
+        bail!("v1 の台本が見つかりません");
+    }
+    let dir_name = fs::canonicalize(workdir)
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "project".into());
+    let project_id = project.unwrap_or_else(|| daihon_core::scaffold::kebab_from(&dir_name));
+    let now = Local::now().format("%Y-%m-%dT%H:%M:%S%:z").to_string();
+    let src = daihon_core::FsSource::new(workdir);
+    let plan = daihon_core::scaffold::migrate_v1(&src, &v1.script, &v1.config.script_dir, &project_id, &now)?;
+    for rel in plan.files.keys() {
+        println!("{}{rel}", if dry_run { "作る予定: " } else { "作成: " });
+    }
+    if !dry_run {
+        daihon_core::scaffold::write_scaffold(workdir, &plan, false)?;
+    }
+    for note in &plan.notes {
+        println!("注意: {note}");
+    }
+    if !dry_run {
+        println!("次に: daihon validate で確かめ、Sakka に TODO(sakka) と区切りのないチェックを直してもらう");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// v1 のシナリオの置き場所を daihon-core で読み、導出した状態を返す（読めなければ `None`）。
+fn core_v1_report(scenarios_dir: &Path) -> Option<daihon_core::StatusReport> {
+    let canon = fs::canonicalize(scenarios_dir).ok()?;
+    let base = canon.parent()?.to_path_buf();
+    let rel = canon.file_name()?.to_string_lossy().into_owned();
+    let src = daihon_core::FsSource::new(&base);
+    let cfg = daihon_core::CoreConfig { scenarios_dir: rel.clone(), ..daihon_core::CoreConfig::default() };
+    let project = daihon_core::Project::load_v1(&src, &cfg, &rel);
+    Some(daihon_core::status_report(&project.script))
 }
