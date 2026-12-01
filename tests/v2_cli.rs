@@ -93,10 +93,15 @@ fn check_approve_and_refusals_on_v2() {
     assert!(run(tmp.path(), &["approve", "persona", "two-machine-dev"]).status.success());
     assert!(stdout(&run(tmp.path(), &["status"])).contains("two-machine-dev  2 台のマシンを行き来する人  — 承認済み"));
 
-    for cmd in [&["watch"][..], &["fix"], &["register", "x", "--yes"], &["togaki", "x"]] {
+    for cmd in [&["watch"][..], &["fix"]] {
         let o = run(tmp.path(), cmd);
         assert!(!o.status.success());
         assert!(String::from_utf8_lossy(&o.stderr).contains("Kantoku"), "{cmd:?}");
+    }
+    for cmd in [&["register", "x", "--yes"][..], &["togaki", "x"]] {
+        let o = run(tmp.path(), cmd);
+        assert_eq!(o.status.code(), Some(2), "{cmd:?}");
+        assert!(String::from_utf8_lossy(&o.stderr).contains("sakka add"), "{cmd:?}");
     }
     let ctx = stdout(&run(tmp.path(), &["context", "--scenario", "session-start", "--for", "yakusha"]));
     assert!(ctx.contains("ひとりで開発する人") && !ctx.contains("sample-cli init"), "{ctx}");

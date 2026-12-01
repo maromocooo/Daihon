@@ -20,10 +20,9 @@ use daihon::model::{
     load_scenarios_from_dir, load_scenarios_tree, validate_file, validate_path,
 };
 use daihon::notify::{NotificationPayload, build_notifier, resolve_topic};
-use daihon::register::{propose_registration, propose_togaki, save_registration};
 use daihon::runner::{AgentKind, build_runner};
 use daihon::tui::run_tui;
-use daihon::v2cmd;
+use daihon::{moved, v2cmd};
 use daihon::watcher::drift::{
     DriftSummary, WatchAbortRecord, analyze_scenario_drift, compute_worktree_fingerprint,
     load_watch_abort, render_agent_context,
@@ -141,78 +140,18 @@ enum Commands {
         json: bool,
     },
 
-    /// 自然言語からシナリオを構造化し、重複・優先度案を確認して登録する（段階3）
+    /// （Sakka に移りました）シナリオの登録は `sakka add` / `sakka write`
+    #[command(hide = true, disable_help_flag = true)]
     Register {
-        /// 自然言語のシナリオ説明（省略時は標準入力／対話プロンプトから読み込み）
-        text: Option<String>,
-
-        /// 親シナリオ ID を指定してト書き（Togaki）として登録する
-        #[arg(long)]
-        parent: Option<String>,
-
-        /// 親シナリオの特定ステップに紐づける（--parent 併用時）
-        #[arg(long)]
-        attach_step: Option<usize>,
-
-        /// シナリオ保存先ディレクトリ（既定: 設定の scenarios_dir）
-        #[arg(long)]
-        dir: Option<PathBuf>,
-
-        /// 登録に使用するエージェント（agy | codex | claude）
-        #[arg(long)]
-        agent: Option<AgentKind>,
-
-        /// 優先度を明示指定する（P0〜P3）
-        #[arg(long)]
-        priority: Option<Priority>,
-
-        /// 確認プロンプトをスキップして保存する
-        #[arg(long)]
-        yes: bool,
-
-        /// ファイルに保存せずプレビューと重複・優先度案のみ表示する
-        #[arg(long)]
-        dry_run: bool,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
     },
 
-    /// 既存シナリオへ枝葉の条件・派生ユースケースを「ト書き（Togaki）」として追加する
-    ///
-    /// 親シナリオ ID を省略して `daihon togaki "遅延が 50ms 以内"` や `daihon togaki` だけで呼ぶと、
-    /// 登録済みシナリオから番号で親を選べます（TUI 内の `t` キーからも追加可能）。
+    /// （Sakka に移りました）ト書きの追加は `sakka add` / `sakka write`
+    #[command(hide = true, disable_help_flag = true)]
     Togaki {
-        /// 親シナリオ ID、または親省略時のト書き説明テキスト
-        first: Option<String>,
-
-        /// 第1引数に親シナリオ ID を指定した場合のト書き説明テキスト
-        second: Option<String>,
-
-        /// 親シナリオ ID を明示指定（省略時は対話選択）
-        #[arg(long)]
-        parent: Option<String>,
-
-        /// 親シナリオの特定ステップに紐づける（任意）
-        #[arg(long)]
-        attach_step: Option<usize>,
-
-        /// シナリオ保存先ディレクトリ（既定: 設定の scenarios_dir）
-        #[arg(long)]
-        dir: Option<PathBuf>,
-
-        /// 登録に使用するエージェント（agy | codex | claude）
-        #[arg(long)]
-        agent: Option<AgentKind>,
-
-        /// 優先度を明示指定する（P0〜P3）
-        #[arg(long)]
-        priority: Option<Priority>,
-
-        /// 確認プロンプトをスキップして保存する
-        #[arg(long)]
-        yes: bool,
-
-        /// ファイルに保存せずプレビューと重複・優先度案のみ表示する
-        #[arg(long)]
-        dry_run: bool,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
     },
 
     /// 開発役とは別の見張り役エージェントでシナリオを検証する（段階4）
@@ -534,6 +473,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
+    // Moved commands answer before reading the workdir or the config, so that old hooks and
+    // scripts never fail on a missing directory or an old `.daihon.toml`.
+    match &cli.command {
+        Commands::Register { args } => return Ok(moved::run("register", args)),
+        Commands::Togaki { args } => return Ok(moved::run("togaki", args)),
+        _ => {}
+    }
+
     if !matches!(cli.command, Commands::Init { .. }) && !workdir.exists() {
         bail!(
             "作業ディレクトリが存在しません: {}（先にディレクトリを作成するか `daihon --workdir ... init` を実行してください）",
@@ -652,69 +599,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
 
-        Commands::Register {
-            text,
-            parent,
-            attach_step,
-            dir,
-            agent,
-            priority,
-            yes,
-            dry_run,
-        } => {
-            if v2cmd::open_if_v2(&workdir).is_some() {
-                bail!("{}", v2cmd::v1_only_message("register"));
-            }
-            if parent.is_none() && attach_step.is_some() {
-                bail!("`--attach-step` は `--parent <親ID>`（または `daihon togaki`）と一緒に指定してください");
-            }
-            let scenarios_dir = config.resolve_scenarios_dir(&workdir, dir.as_deref());
-            cmd_register_or_togaki(
-                &workdir,
-                &config,
-                &scenarios_dir,
-                parent.as_deref(),
-                attach_step,
-                text,
-                agent,
-                priority,
-                yes,
-                dry_run,
-            )?;
-            Ok(ExitCode::SUCCESS)
-        }
-
-        Commands::Togaki {
-            first,
-            second,
-            parent,
-            attach_step,
-            dir,
-            agent,
-            priority,
-            yes,
-            dry_run,
-        } => {
-            if v2cmd::open_if_v2(&workdir).is_some() {
-                bail!("{}", v2cmd::v1_only_message("togaki"));
-            }
-            let scenarios_dir = config.resolve_scenarios_dir(&workdir, dir.as_deref());
-            let (resolved_parent, resolved_text) =
-                resolve_togaki_cli_args(&scenarios_dir, parent, first, second)?;
-            cmd_register_or_togaki(
-                &workdir,
-                &config,
-                &scenarios_dir,
-                Some(&resolved_parent),
-                attach_step,
-                resolved_text,
-                agent,
-                priority,
-                yes,
-                dry_run,
-            )?;
-            Ok(ExitCode::SUCCESS)
-        }
+        Commands::Register { .. } | Commands::Togaki { .. } => unreachable!(),
 
         Commands::Watch {
             dir,
@@ -1175,111 +1060,6 @@ fn cmd_validate(path: &Path, as_json: bool) -> ExitCode {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn cmd_register_or_togaki(
-    workdir: &Path,
-    config: &HarnessConfig,
-    scenarios_dir: &Path,
-    parent_id: Option<&str>,
-    attach_step: Option<usize>,
-    text: Option<String>,
-    agent: Option<AgentKind>,
-    priority: Option<Priority>,
-    yes: bool,
-    dry_run: bool,
-) -> Result<()> {
-    let input = read_register_input(text, parent_id.is_some())?;
-    let agent_kind = agent.unwrap_or(config.agents.register);
-    let wait_label = if let Some(pid) = parent_id {
-        format!("登録エージェント ({agent_kind}) で親 `{pid}` 向けのト書き（Togaki）を構造化中")
-    } else {
-        format!("登録エージェント ({agent_kind}) でシナリオを構造化中")
-    };
-
-    let workdir_owned = workdir.to_path_buf();
-    let scenarios_dir_owned = scenarios_dir.to_path_buf();
-    let config_owned = config.clone();
-    let parent_owned = parent_id.map(ToOwned::to_owned);
-    let input_owned = input.clone();
-
-    let proposal = run_with_elapsed_progress(&wait_label, move || {
-        let runner = build_runner(agent_kind, &config_owned)?;
-        if let Some(ref pid) = parent_owned {
-            propose_togaki(
-                pid,
-                &input_owned,
-                attach_step,
-                &scenarios_dir_owned,
-                runner.as_ref(),
-                &workdir_owned,
-                config_owned.watcher.timeout_secs,
-            )
-        } else {
-            propose_registration(
-                &input_owned,
-                &scenarios_dir_owned,
-                runner.as_ref(),
-                &workdir_owned,
-                config_owned.watcher.timeout_secs,
-            )
-        }
-    })?;
-
-    let label = if parent_id.is_some() {
-        "ト書き（Togaki）案"
-    } else {
-        "シナリオ案"
-    };
-
-    println!("\n=== 生成された{label} ===");
-    println!("{}", proposal.scenario.render_new_markdown());
-
-    println!("=== 既存シナリオ／ト書きとの重なり ===");
-    if proposal.overlaps.is_empty() {
-        println!("重なりは検出されませんでした。");
-    } else {
-        for ov in &proposal.overlaps {
-            println!(
-                "- {} ({}): {}",
-                ov.existing_id, ov.existing_title, ov.reason
-            );
-        }
-    }
-
-    println!("\n=== 優先度案 ===");
-    println!(
-        "- 推奨: {} （理由: {}）",
-        proposal.priority_proposal.suggested, proposal.priority_proposal.rationale
-    );
-
-    if dry_run {
-        println!("\n(--dry-run のため保存せず終了します)");
-        return Ok(());
-    }
-
-    let chosen_priority = if let Some(p) = priority {
-        Some(p)
-    } else if yes {
-        None
-    } else {
-        match prompt_registration_confirmation(proposal.priority_proposal.suggested)? {
-            ConfirmAction::Save(p) => p,
-            ConfirmAction::Cancel => {
-                println!("保存をキャンセルしました。");
-                return Ok(());
-            }
-        }
-    };
-
-    let saved = save_registration(&proposal, scenarios_dir, chosen_priority)?;
-    if parent_id.is_some() {
-        println!("ト書きを保存しました: {}", saved.display());
-    } else {
-        println!("シナリオを保存しました: {}", saved.display());
-    }
-    Ok(())
-}
-
 fn cmd_status(
     scenarios_dir: &Path,
     state_dir: &Path,
@@ -1566,146 +1346,6 @@ fn run_watch_once(
     Ok(all_passed)
 }
 
-fn resolve_togaki_cli_args(
-    scenarios_dir: &Path,
-    explicit_parent: Option<String>,
-    first: Option<String>,
-    second: Option<String>,
-) -> Result<(String, Option<String>)> {
-    if let Some(pid) = explicit_parent {
-        return Ok((pid, first.or(second)));
-    }
-
-    match (first, second) {
-        (Some(parent_id), Some(text)) => Ok((parent_id, Some(text))),
-        (Some(arg), None) => {
-            let loaded = load_scenarios_from_dir(scenarios_dir)?;
-            if loaded.iter().any(|s| s.scenario.front_matter.id == arg) {
-                Ok((arg, None))
-            } else {
-                // Single argument did not match an existing scenario ID -> treat as natural language text
-                // and let the user pick the parent scenario interactively.
-                let parent_id = pick_parent_scenario_interactively(&loaded)?;
-                Ok((parent_id, Some(arg)))
-            }
-        }
-        (None, Some(text)) => {
-            let loaded = load_scenarios_from_dir(scenarios_dir)?;
-            let parent_id = pick_parent_scenario_interactively(&loaded)?;
-            Ok((parent_id, Some(text)))
-        }
-        (None, None) => {
-            let loaded = load_scenarios_from_dir(scenarios_dir)?;
-            let parent_id = pick_parent_scenario_interactively(&loaded)?;
-            Ok((parent_id, None))
-        }
-    }
-}
-
-fn pick_parent_scenario_interactively(loaded: &[daihon::model::LoadedScenario]) -> Result<String> {
-    if loaded.is_empty() {
-        bail!("親にできるシナリオがまだありません。先に `daihon register` でシナリオを登録してください");
-    }
-
-    // Prefer root scenarios as candidates; fall back to all entries if needed.
-    let candidates: Vec<_> = loaded
-        .iter()
-        .filter(|s| !s.scenario.is_togaki())
-        .collect();
-    let list = if candidates.is_empty() {
-        loaded.iter().collect::<Vec<_>>()
-    } else {
-        candidates
-    };
-
-    if list.len() == 1 {
-        let only = &list[0].scenario;
-        println!(
-            "親シナリオを自動選択しました: [{}] {} ({})",
-            only.front_matter.priority, only.front_matter.title, only.front_matter.id
-        );
-        return Ok(only.front_matter.id.clone());
-    }
-
-    println!("ト書きを追加する親シナリオを選んでください:");
-    for (idx, item) in list.iter().enumerate() {
-        let sc = &item.scenario;
-        println!(
-            "  {}) [{}] {} — {}",
-            idx + 1,
-            sc.front_matter.priority,
-            sc.front_matter.id,
-            sc.front_matter.title
-        );
-    }
-    print!("番号を入力 [1-{}] (既定: 1): ", list.len());
-    io::stdout().flush()?;
-
-    let mut line = String::new();
-    io::stdin().read_line(&mut line)?;
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
-        return Ok(list[0].scenario.front_matter.id.clone());
-    }
-    let choice: usize = trimmed
-        .parse()
-        .with_context(|| format!("1〜{} の番号を入力してください（入力: '{trimmed}'）", list.len()))?;
-    if choice == 0 || choice > list.len() {
-        bail!("1〜{} の範囲で番号を指定してください", list.len());
-    }
-    Ok(list[choice - 1].scenario.front_matter.id.clone())
-}
-
-fn read_register_input(text_arg: Option<String>, is_togaki: bool) -> Result<String> {
-    if let Some(t) = text_arg {
-        return Ok(t);
-    }
-
-    if !std::io::IsTerminal::is_terminal(&io::stdin()) {
-        let mut buf = String::new();
-        io::stdin().read_to_string(&mut buf)?;
-        return Ok(buf);
-    }
-
-    if is_togaki {
-        print!("親シナリオへ追加したいト書き（枝葉の条件・派生機能）を自然言語で入力してください: ");
-    } else {
-        print!("登録したいシナリオを自然言語で入力してください: ");
-    }
-    io::stdout().flush()?;
-    let mut line = String::new();
-    io::stdin().read_line(&mut line)?;
-    Ok(line)
-}
-
-enum ConfirmAction {
-    Save(Option<Priority>),
-    Cancel,
-}
-
-fn prompt_registration_confirmation(default_priority: Priority) -> Result<ConfirmAction> {
-    print!(
-        "\nこの内容で保存しますか？ [y=保存 / P0..P3=優先度を変更して保存 / n=キャンセル] (既定: y, {default_priority}): "
-    );
-    io::stdout().flush()?;
-    let mut input = String::new();
-    io::stdin().read_line(&mut input)?;
-    let trimmed = input.trim();
-    if trimmed.is_empty()
-        || trimmed.eq_ignore_ascii_case("y")
-        || trimmed.eq_ignore_ascii_case("yes")
-    {
-        return Ok(ConfirmAction::Save(None));
-    }
-    if trimmed.eq_ignore_ascii_case("n") || trimmed.eq_ignore_ascii_case("no") {
-        return Ok(ConfirmAction::Cancel);
-    }
-    if let Ok(p) = trimmed.to_ascii_uppercase().parse::<Priority>() {
-        return Ok(ConfirmAction::Save(Some(p)));
-    }
-    Ok(ConfirmAction::Cancel)
-}
-
 fn ensure_gitignore_has_daihon(workdir: &Path) -> Result<bool> {
     let gitignore_path = workdir.join(".gitignore");
     let existing = if gitignore_path.exists() {
@@ -1730,57 +1370,6 @@ fn ensure_gitignore_has_daihon(workdir: &Path) -> Result<bool> {
     Ok(true)
 }
 
-fn run_with_elapsed_progress<T, F>(label: &str, work: F) -> Result<T>
-where
-    T: Send + 'static,
-    F: FnOnce() -> Result<T> + Send + 'static,
-{
-    let is_tty = std::io::IsTerminal::is_terminal(&io::stdout());
-    if !is_tty {
-        println!("{label}...");
-        let _ = io::stdout().flush();
-    }
-
-    let (tx, rx) = std::sync::mpsc::channel();
-    let handle = thread::spawn(move || {
-        let _ = tx.send(work());
-    });
-
-    const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-    let started = std::time::Instant::now();
-    let mut tick = 0usize;
-    let mut last_heartbeat_secs = 0u64;
-
-    let result = loop {
-        match rx.recv_timeout(Duration::from_millis(150)) {
-            Ok(res) => break res,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                let secs = started.elapsed().as_secs();
-                if is_tty {
-                    let spin = SPINNER[tick % SPINNER.len()];
-                    print!("\r{spin} {label}... ({secs}s)");
-                    let _ = io::stdout().flush();
-                    tick = tick.wrapping_add(1);
-                } else if secs >= last_heartbeat_secs + 15 {
-                    last_heartbeat_secs = secs;
-                    println!("  ...引き続き処理中 ({secs}s 経過)");
-                    let _ = io::stdout().flush();
-                }
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                bail!("登録エージェントの処理スレッドが予期せず終了しました");
-            }
-        }
-    };
-
-    let _ = handle.join();
-    if is_tty {
-        let secs = started.elapsed().as_secs();
-        println!("\r✓ {label} 完了 ({secs}s)          ");
-    }
-    result
-}
-
 fn prompt_yes_no(prompt: &str) -> Result<bool> {
     print!("{prompt}");
     io::stdout().flush()?;
@@ -1794,67 +1383,6 @@ fn prompt_yes_no(prompt: &str) -> Result<bool> {
 mod tests {
     use super::*;
     use tempfile::TempDir;
-
-    #[test]
-    fn resolve_togaki_cli_args_handles_explicit_two_arg_id_match_and_auto_select() {
-        let dir = TempDir::new().unwrap();
-        let scenarios_dir = dir.path().join("scenarios");
-        fs::create_dir_all(&scenarios_dir).unwrap();
-        fs::copy(
-            "examples/scenarios/01-rio-herdr-cross-machine.md",
-            scenarios_dir.join("01-rio-herdr-cross-machine.md"),
-        )
-        .unwrap();
-        fs::copy(
-            "examples/scenarios/03-rio-herdr-reconnect-latency.md",
-            scenarios_dir.join("03-rio-herdr-reconnect-latency.md"),
-        )
-        .unwrap();
-
-        // 1. Explicit --parent + text
-        let (pid, txt) = resolve_togaki_cli_args(
-            &scenarios_dir,
-            Some("custom-parent".into()),
-            Some("遅延 50ms 以内".into()),
-            None,
-        )
-        .unwrap();
-        assert_eq!(pid, "custom-parent");
-        assert_eq!(txt.as_deref(), Some("遅延 50ms 以内"));
-
-        // 2. Two positional args: <parent-id> <text>
-        let (pid, txt) = resolve_togaki_cli_args(
-            &scenarios_dir,
-            None,
-            Some("rio-herdr-cross-machine".into()),
-            Some("素材引き渡し".into()),
-        )
-        .unwrap();
-        assert_eq!(pid, "rio-herdr-cross-machine");
-        assert_eq!(txt.as_deref(), Some("素材引き渡し"));
-
-        // 3. One arg matching an existing ID -> treated as parent_id, text None
-        let (pid, txt) = resolve_togaki_cli_args(
-            &scenarios_dir,
-            None,
-            Some("rio-herdr-cross-machine".into()),
-            None,
-        )
-        .unwrap();
-        assert_eq!(pid, "rio-herdr-cross-machine");
-        assert_eq!(txt, None);
-
-        // 4. One natural-language arg -> auto-selects the single root scenario (ignoring child Togaki)
-        let (pid, txt) = resolve_togaki_cli_args(
-            &scenarios_dir,
-            None,
-            Some("遅延が 50ms 以内に収まること".into()),
-            None,
-        )
-        .unwrap();
-        assert_eq!(pid, "rio-herdr-cross-machine");
-        assert_eq!(txt.as_deref(), Some("遅延が 50ms 以内に収まること"));
-    }
 
     #[test]
     fn ensure_gitignore_has_daihon_creates_appends_and_is_idempotent() {

@@ -9,7 +9,6 @@ use crate::model::store::{
     LoadedScenario, TreeEntry, load_scenarios_tree, order_as_tree, save_updated_scenario,
 };
 use crate::notify::build_notifier;
-use crate::register::RegistrationProposal;
 use crate::watcher::drift::{
     DriftSummary, WatchAbortRecord, analyze_scenario_drift, load_watch_abort,
 };
@@ -19,35 +18,6 @@ use crate::watcher::update_check_manually;
 pub enum FocusPane {
     List,
     Detail,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DraftTarget {
-    NewScenario,
-    Togaki {
-        parent_id: String,
-        parent_title: String,
-    },
-}
-
-#[derive(Debug, Clone)]
-pub enum ModalState {
-    None,
-    Input {
-        target: DraftTarget,
-        input: String,
-    },
-    Generating {
-        target: DraftTarget,
-        input: String,
-        tick: usize,
-    },
-    Preview {
-        target: DraftTarget,
-        proposal: Box<RegistrationProposal>,
-        priority: Priority,
-        scroll: u16,
-    },
 }
 
 #[derive(Debug, Clone, Default)]
@@ -71,7 +41,6 @@ pub struct App {
     pub selected_check: usize,
     pub detail_scroll: u16,
     pub focus: FocusPane,
-    pub modal: ModalState,
     pub status_message: Option<String>,
 }
 
@@ -109,7 +78,6 @@ impl App {
             selected_check: 0,
             detail_scroll: 0,
             focus: FocusPane::List,
-            modal: ModalState::None,
             status_message: None,
         })
     }
@@ -130,7 +98,6 @@ impl App {
             selected_check: 0,
             detail_scroll: 0,
             focus: FocusPane::List,
-            modal: ModalState::None,
             status_message: None,
         }
     }
@@ -328,57 +295,6 @@ impl App {
 
     pub fn scroll_detail_up(&mut self) {
         self.detail_scroll = self.detail_scroll.saturating_sub(3);
-    }
-
-    /// Resolves the parent scenario to attach a new Togaki to based on the current selection.
-    /// If a child Togaki is selected, resolves to its parent scenario so users can rapidly add
-    /// multiple sibling Togaki without accidentally nesting deeper.
-    pub fn resolve_togaki_parent(&self) -> Option<(String, String)> {
-        let sc = &self.selected_entry()?.loaded.scenario;
-        if let Some(ref pid) = sc.front_matter.parent
-            && let Some(parent_entry) = self
-                .entries
-                .iter()
-                .find(|e| e.loaded.scenario.front_matter.id == *pid)
-        {
-            return Some((
-                parent_entry.loaded.scenario.front_matter.id.clone(),
-                parent_entry.loaded.scenario.front_matter.title.clone(),
-            ));
-        }
-        Some((
-            sc.front_matter.id.clone(),
-            sc.front_matter.title.clone(),
-        ))
-    }
-
-    pub fn open_togaki_modal(&mut self) {
-        if let Some((parent_id, parent_title)) = self.resolve_togaki_parent() {
-            self.modal = ModalState::Input {
-                target: DraftTarget::Togaki {
-                    parent_id,
-                    parent_title,
-                },
-                input: String::new(),
-            };
-        } else {
-            self.status_message =
-                Some("ト書きを紐づける親シナリオがありません（先に `n` でシナリオを登録してください）".to_string());
-        }
-    }
-
-    pub fn open_new_scenario_modal(&mut self) {
-        self.modal = ModalState::Input {
-            target: DraftTarget::NewScenario,
-            input: String::new(),
-        };
-    }
-
-    pub fn close_modal(&mut self, msg: Option<String>) {
-        self.modal = ModalState::None;
-        if msg.is_some() {
-            self.status_message = msg;
-        }
     }
 
     pub fn children_summary_for(&self, parent_id: &str) -> ChildrenSummary {
