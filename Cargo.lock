@@ -256,6 +256,7 @@ dependencies = [
  "chrono",
  "clap",
  "crossterm",
+ "daihon-core",
  "ratatui",
  "serde",
  "serde_json",
@@ -263,6 +264,17 @@ dependencies = [
  "tempfile",
  "toml",
  "ureq",
+]
+
+[[package]]
+name = "daihon-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "serde",
+ "serde_json",
+ "serde_yml",
 ]
 
 [[package]]
