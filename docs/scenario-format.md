@@ -145,6 +145,23 @@ daihon validate examples/scenarios
 daihon validate examples/scenarios/01-rio-herdr-cross-machine.md
 ```
 
+### 7.1 寛容に読むもの（daihon-core の読み込み）
+
+形式チェック（`daihon validate`）は 1〜6 章のとおり厳密に行います。一方、状態の表示や記録のための読み込み（daihon-core の `Project`）は、これまで Kantoku が読めていたファイルを読めるように寛容に読み、仕様にない書き方は警告（`V1-LENIENT`）にします。
+
+| 書き方 | 読み方 |
+| :--- | :--- |
+| front matter が YAML として読めない（`title: a: b` など） | 行ごとに `key: value` として読む |
+| front matter に `id` がない | そのファイルを読み飛ばす |
+| `priority`・`status`・ステップの `status` がない | なくても読む（状態はチェックの記号から導出する） |
+| `## Summary`（大文字小文字は問わない） | `## 概要` と同じ |
+| `### Step 1：…`（全角のコロン） | `### Step 1: …` と同じ |
+| 状態記号 `[X]` | `[x]`（通過）と同じ |
+| 状態記号 `[-]`・`[~]`、そのほかの記号 | 未検証と同じ（記号は書き換えない） |
+| 検証区分がない、または未知の区分 | `auto` として扱う |
+
+状態を記録するときは、6 章の原則どおり、変える必要のある行（そのチェックの行と直後の `reason` 行、ステップの `status`・`failed_check` の行、front matter の `status`・`last_checked_at`・`last_checked_by`）だけを書き換え、ほかの行は 1 文字も変えません。
+
 ---
 
 # 第 2 部 v2（台本形式）
@@ -888,7 +905,7 @@ Kantoku が `state/findings/` に置いた発見（18.5）を、Sakka がどう�
 | `history` | 任意 | 配列 | 以前の結果（`history` を除く同じ形。古い順） |
 
 - `go` なのに `unmet` の合格条件がある、`conditional` なのに `conditions` がない、`criteria` に定義にない id がある（定義ハッシュが一致するとき）は形式エラー（`V2-STATE-SPIKE`）。
-- `no_go` なのに `unmet` が 1 つもなければ警告（`V2-STATE-SPIKE`）。
+- `no_go` なのに `unmet` が 1 つもなければ警告（`V2-STATE-SPIKE-NOUNMET`）。
 - `no_go`・`conditional` が出たら、Kantoku は発見（`kind: spike-result`）を置く。Sakka がユーザーと「代替案でいくか、その機能を作らないか」を相談し、決めたことを台本に書く。
 
 ### 18.4 `state/approvals.json`
@@ -1067,6 +1084,8 @@ Kantoku の「検証待ち」は、`stale` のチェックと、`result.state` �
 
 | コード | 重さ | 内容 |
 | :--- | :---: | :--- |
+| `V1-FORMAT` | エラー | v1 の形式エラー（1〜6 章。v1 のプロジェクトだけ） |
+| `V1-LENIENT` | 警告 | v1 を寛容に読んだ（7.1。v1 のプロジェクトだけ） |
 | `V2-LAYOUT-VERSION` | エラー | `spec.md` の `daihon` がない、または 2 でない |
 | `V2-LAYOUT-MISSING` | エラー | `scenarios.md` がない |
 | `V2-LAYOUT-V1-LEFTOVER` | 警告 | v2 なのに v1 の `scenarios_dir` に `.md` が残っている |
@@ -1113,7 +1132,8 @@ Kantoku の「検証待ち」は、`stale` のチェックと、`result.state` �
 | `V2-STATE-RECORD` | エラー | `state`・`by` の値が未知、`by` ごとの必須の根拠がない、`failed` に `summary` がない、日時の形 |
 | `V2-STATE-MANUAL-PASS` | エラー | `[manual]` のチェックを `human`・`legacy` 以外が `passed` にしている |
 | `V2-STATE-FOUNDATION` | エラー | `[foundation]` でないチェックに `foundation`、`foundation` の `by` が `human` でない、`target` がない |
-| `V2-STATE-SPIKE` | エラー／警告 | 18.3 の規則 |
+| `V2-STATE-SPIKE` | エラー | 18.3 の規則（`go` なのに `unmet`、`conditional` なのに `conditions` がない、など） |
+| `V2-STATE-SPIKE-NOUNMET` | 警告 | `no_go` なのに `unmet` の合格条件がない |
 | `V2-STATE-APPROVAL` | エラー | `approvals.json` の形が違う |
 | `V2-STATE-FINDING` | エラー | 発見の形が違う、未知の `from`・`kind` |
 | `V2-STATE-ORPHAN` | 警告 | 中身にないシナリオ・チェック・先行調査・ペルソナの状態がある（消した・付け替えた id） |

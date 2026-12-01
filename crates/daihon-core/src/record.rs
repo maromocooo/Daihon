@@ -1,0 +1,606 @@
+//! 状態の書き込み（仕様 18 章）。v2 は `state/` の JSON、v1 は本文への最小差分の書き戻し（6 章）。
+//!
+//! 受け付ける前に、`by` ごとの必須の根拠や「manual を通せるのは human と legacy だけ」などを確かめる。
+
+use std::collections::BTreeMap;
+
+use serde_json::Map;
+
+use crate::common::{atomic_write, is_kebab_id, is_rfc3339, join_rel, now_rfc3339};
+use crate::derive::{CheckInput, CheckStatus, derive_statuses};
+use crate::project::{CoreError, CoreResult, Project};
+use crate::script::{Mode, ScenarioEntry, Version};
+use crate::state::{
+    Approval, By, CriterionResult, Evidence, FINDING_KINDS, Finding, Record, RecordState, Rehearsal,
+    ScenarioState, SpikeRecord, SpikeState, SpikeVerdict, VirtualGap, to_json_string,
+};
+use crate::v2::is_known_or_custom;
+use crate::validate::{foundation_problems, record_problems};
+
+/// 履歴に残す件数の上限。
+pub const HISTORY_LIMIT: usize = 20;
+
+/// チェックの結果の記録の入力。
+#[derive(Debug, Clone)]
+pub struct CheckRecord {
+    pub state: RecordState,
+    pub by: By,
+    pub actor: Option<String>,
+    /// 省略時は今の日時。
+    pub at: Option<String>,
+    pub evidence: Evidence,
+}
+
+impl CheckRecord {
+    pub fn new(state: RecordState, by: By) -> Self {
+        Self { state, by, actor: None, at: None, evidence: Evidence::default() }
+    }
+
+    pub fn actor(mut self, actor: impl Into<String>) -> Self {
+        self.actor = Some(actor.into());
+        self
+    }
+
+    pub fn summary(mut self, summary: impl Into<String>) -> Self {
+        self.evidence.summary = Some(summary.into());
+        self
+    }
+
+    pub fn evidence(mut self, evidence: Evidence) -> Self {
+        self.evidence = evidence;
+        self
+    }
+
+    pub fn at(mut self, at: impl Into<String>) -> Self {
+        self.at = Some(at.into());
+        self
+    }
+}
+
+/// 先行調査の結果の入力。
+#[derive(Debug, Clone)]
+pub struct SpikeResultInput {
+    pub result: SpikeVerdict,
+    pub by: By,
+    pub actor: Option<String>,
+    pub at: Option<String>,
+    pub conditions: Option<String>,
+    pub criteria: BTreeMap<String, CriterionResult>,
+    pub evidence: Evidence,
+    pub r#box: Option<String>,
+}
+
+fn invalid(msg: impl Into<String>) -> CoreError {
+    CoreError::Invalid(msg.into())
+}
+
+fn io(err: std::io::Error, what: &str) -> CoreError {
+    CoreError::Io(format!("{what}: {err}"))
+}
+
+fn first_problem(problems: Vec<(&'static str, String)>) -> CoreResult<()> {
+    match problems.into_iter().next() {
+        Some((code, msg)) => Err(invalid(format!("[{code}] {msg}"))),
+        None => Ok(()),
+    }
+}
+
+impl Project {
+    fn require_v2(&self, what: &str) -> CoreResult<()> {
+        if self.script.version == Version::V2 {
+            Ok(())
+        } else {
+            Err(CoreError::Unsupported(format!("{what} は v2 の台本だけで使えます")))
+        }
+    }
+
+    fn require_root(&self) -> CoreResult<()> {
+        if self.root.as_os_str().is_empty() {
+            Err(CoreError::Unsupported("メモリから読んだ台本には書き込めません".into()))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn active_entry(&self, scenario: &str) -> CoreResult<&ScenarioEntry> {
+        let e = self.script.scenario(scenario).ok_or_else(|| invalid(format!("シナリオ `{scenario}` がありません")))?;
+        if e.declined {
+            return Err(invalid(format!("`{scenario}` は見送ったシナリオです（検証しない）")));
+        }
+        Ok(e)
+    }
+
+    fn scenario_state_rel(&self, scenario: &str) -> String {
+        format!("{}/scenarios/{scenario}.json", self.script.state_dir())
+    }
+
+    fn write_scenario_state(&mut self, st: ScenarioState) -> CoreResult<()> {
+        let rel = self.scenario_state_rel(&st.scenario);
+        atomic_write(&self.abs(&rel), &to_json_string(&st)).map_err(|e| io(e, &rel))?;
+        self.script.state.scenarios.insert(st.scenario.clone(), st);
+        Ok(())
+    }
+
+    fn scenario_state(&self, scenario: &str) -> ScenarioState {
+        self.script.state.scenarios.get(scenario).cloned().unwrap_or_else(|| ScenarioState::new(scenario))
+    }
+
+    /// チェックの結果を記録する。v2 では `state/scenarios/<id>.json`、v1 では本文に書き戻す。
+    pub fn record_check(&mut self, scenario: &str, check: &str, input: CheckRecord) -> CoreResult<()> {
+        self.require_root()?;
+        let entry = self.active_entry(scenario)?;
+        let def = entry.check(check).ok_or_else(|| invalid(format!("チェック `{scenario}/{check}` がありません")))?;
+        if self.script.version == Version::V2 && input.by == By::Legacy {
+            return Err(invalid("by: legacy は v1 からの読み込みと移行だけが使います"));
+        }
+        let record = Record {
+            state: input.state,
+            by: input.by,
+            actor: input.actor,
+            at: Some(input.at.unwrap_or_else(now_rfc3339)),
+            def_hash: def.def_hash.clone(),
+            evidence: input.evidence,
+            extra: Map::new(),
+        };
+        first_problem(record_problems(&record, Some(def.mode)))?;
+        if self.script.version == Version::V1 {
+            return self.write_back_v1(scenario, check, &record);
+        }
+        let mut st = self.scenario_state(scenario);
+        let ce = st.checks.entry(check.to_string()).or_default();
+        if let Some(old) = ce.result.take() {
+            ce.history.push(old);
+            let overflow = ce.history.len().saturating_sub(HISTORY_LIMIT);
+            ce.history.drain(..overflow);
+        }
+        ce.result = Some(record);
+        self.write_scenario_state(st)
+    }
+
+    /// 土台確認を記録する（`[foundation]` のチェックだけ。by は human）。
+    pub fn record_foundation(
+        &mut self,
+        scenario: &str,
+        check: &str,
+        state: RecordState,
+        actor: Option<String>,
+        at: Option<String>,
+        evidence: Evidence,
+    ) -> CoreResult<()> {
+        self.require_v2("土台確認")?;
+        self.require_root()?;
+        let entry = self.active_entry(scenario)?;
+        let def = entry.check(check).ok_or_else(|| invalid(format!("チェック `{scenario}/{check}` がありません")))?;
+        let record = Record {
+            state,
+            by: By::Human,
+            actor: actor.or_else(|| Some("owner".into())),
+            at: Some(at.unwrap_or_else(now_rfc3339)),
+            def_hash: def.def_hash.clone(),
+            evidence,
+            extra: Map::new(),
+        };
+        if let Some(msg) = foundation_problems(&record, def.foundation).into_iter().next() {
+            return Err(invalid(msg));
+        }
+        if state == RecordState::Failed && record.evidence.summary.is_none() {
+            return Err(invalid("failed の土台確認には evidence.summary（理由）が必要です"));
+        }
+        let mut st = self.scenario_state(scenario);
+        st.checks.entry(check.to_string()).or_default().foundation = Some(record);
+        self.write_scenario_state(st)
+    }
+
+    /// 先行調査の結果を記録する。
+    pub fn record_spike(&mut self, spike: &str, input: SpikeResultInput) -> CoreResult<()> {
+        self.require_v2("先行調査の結果")?;
+        self.require_root()?;
+        let def = self.script.spike(spike).ok_or_else(|| invalid(format!("先行調査 `{spike}` がありません")))?;
+        if matches!(input.by, By::Yakusha | By::Legacy) {
+            return Err(invalid(format!("先行調査の by に {} は使えません", input.by)));
+        }
+        if matches!(input.by, By::Judge | By::Model) && input.actor.is_none() {
+            return Err(invalid(format!("by: {} の結果には actor が必要です", input.by)));
+        }
+        if input.evidence.summary.as_deref().is_none_or(|s| s.trim().is_empty()) {
+            return Err(invalid("先行調査の結果には evidence.summary（根拠）が必要です"));
+        }
+        if input.result == SpikeVerdict::Conditional && input.conditions.as_deref().is_none_or(|c| c.trim().is_empty()) {
+            return Err(invalid("conditional の結果には conditions（どんな条件なら可か）が必要です"));
+        }
+        if input.result == SpikeVerdict::Go && input.criteria.values().any(|c| *c == CriterionResult::Unmet) {
+            return Err(invalid("go なのに unmet の合格条件があります"));
+        }
+        if let Some(bad) = input.criteria.keys().find(|k| !def.criteria.iter().any(|c| &c.0 == *k)) {
+            return Err(invalid(format!("合格条件 `{bad}` は定義にありません")));
+        }
+        let at = input.at.unwrap_or_else(now_rfc3339);
+        if !is_rfc3339(&at) {
+            return Err(invalid("at は時差つきの RFC 3339 で書いてください"));
+        }
+        let current = SpikeRecord {
+            result: input.result,
+            by: input.by,
+            actor: input.actor,
+            at,
+            def_hash: def.def_hash.clone(),
+            conditions: input.conditions,
+            criteria: input.criteria,
+            evidence: input.evidence,
+            r#box: input.r#box,
+            extra: Map::new(),
+        };
+        let st = match self.script.state.spikes.get(spike).cloned() {
+            Some(mut old) => {
+                old.history.push(old.current.clone());
+                let overflow = old.history.len().saturating_sub(HISTORY_LIMIT);
+                old.history.drain(..overflow);
+                old.current = current;
+                old
+            }
+            None => SpikeState { daihon: 2, spike: spike.to_string(), current, history: Vec::new() },
+        };
+        let rel = format!("{}/spikes/{spike}.json", self.script.state_dir());
+        atomic_write(&self.abs(&rel), &to_json_string(&st)).map_err(|e| io(e, &rel))?;
+        self.script.state.spikes.insert(spike.to_string(), st);
+        Ok(())
+    }
+
+    /// ペルソナを承認する（人だけが使う）。
+    pub fn approve_persona(&mut self, persona: &str, by: &str, at: Option<String>) -> CoreResult<()> {
+        self.require_v2("ペルソナの承認")?;
+        self.require_root()?;
+        let p = self.script.persona(persona).ok_or_else(|| invalid(format!("ペルソナ `{persona}` がありません")))?;
+        if by.trim().is_empty() {
+            return Err(invalid("承認した人（by）が空です"));
+        }
+        let mut approvals = self.script.state.approvals.clone();
+        approvals.personas.insert(
+            persona.to_string(),
+            Approval { hash: p.hash.clone(), at: at.unwrap_or_else(now_rfc3339), by: by.to_string(), extra: Map::new() },
+        );
+        let rel = format!("{}/approvals.json", self.script.state_dir());
+        atomic_write(&self.abs(&rel), &to_json_string(&approvals)).map_err(|e| io(e, &rel))?;
+        self.script.state.approvals = approvals;
+        Ok(())
+    }
+
+    /// 発見を置く（Kantoku だけが使う。一度置いた発見は書き換えない）。戻り値はルートからの相対パス。
+    pub fn add_finding(&mut self, mut finding: Finding) -> CoreResult<String> {
+        self.require_v2("発見")?;
+        self.require_root()?;
+        if !is_kebab_id(&finding.id) {
+            return Err(invalid(format!("発見の id `{}` は kebab-case で書いてください", finding.id)));
+        }
+        if !is_known_or_custom(&finding.kind, FINDING_KINDS) {
+            return Err(invalid(format!("未知の kind `{}` です", finding.kind)));
+        }
+        if finding.summary.trim().is_empty() {
+            return Err(invalid("summary が空です"));
+        }
+        if finding.at.is_empty() {
+            finding.at = now_rfc3339();
+        }
+        if let Some(sid) = &finding.scenario
+            && self.script.scenario(sid).is_none()
+        {
+            return Err(invalid(format!("シナリオ `{sid}` がありません")));
+        }
+        finding.daihon = 2;
+        let rel = format!("{}/findings/{}.json", self.script.state_dir(), finding.id);
+        if self.abs(&rel).exists() {
+            return Err(invalid(format!("発見 `{}` はもうあります（書き換えない。新しい id で置く）", finding.id)));
+        }
+        atomic_write(&self.abs(&rel), &to_json_string(&finding)).map_err(|e| io(e, &rel))?;
+        self.script.state.findings.push(finding);
+        self.script.state.findings.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(rel)
+    }
+
+    /// 通し稽古を記録する。`persona_hash`・`purpose_hash` が空なら今の中身から計算する。
+    pub fn add_rehearsal(&mut self, scenario: &str, mut rehearsal: Rehearsal) -> CoreResult<()> {
+        self.require_v2("通し稽古")?;
+        self.require_root()?;
+        let entry = self.active_entry(scenario)?;
+        if !entry.personas.contains(&rehearsal.persona) {
+            return Err(invalid(format!("ペルソナ `{}` は `{scenario}` の行にありません", rehearsal.persona)));
+        }
+        let persona = self
+            .script
+            .persona(&rehearsal.persona)
+            .ok_or_else(|| invalid(format!("ペルソナ `{}` がありません", rehearsal.persona)))?;
+        if rehearsal.persona_hash.is_empty() {
+            rehearsal.persona_hash = persona.hash.clone();
+        }
+        if rehearsal.purpose_hash.is_empty() {
+            rehearsal.purpose_hash = entry.purpose_hash();
+        }
+        if rehearsal.at.is_empty() {
+            rehearsal.at = now_rfc3339();
+        }
+        if rehearsal.summary.trim().is_empty() {
+            return Err(invalid("通し稽古の summary が空です"));
+        }
+        let mut st = self.scenario_state(scenario);
+        if st.rehearsals.iter().any(|r| r.id == rehearsal.id) {
+            return Err(invalid(format!("通し稽古 `{}` はもうあります", rehearsal.id)));
+        }
+        st.rehearsals.push(rehearsal);
+        self.write_scenario_state(st)
+    }
+
+    /// 仮想テストの穴を記録する。
+    pub fn add_virtual_gap(&mut self, scenario: &str, gap: VirtualGap) -> CoreResult<()> {
+        self.require_v2("仮想テストの穴")?;
+        self.require_root()?;
+        let entry = self.active_entry(scenario)?;
+        for side in [&gap.virtual_side, &gap.real] {
+            if entry.check(&side.check).is_none() {
+                return Err(invalid(format!("チェック `{scenario}/{}` がありません", side.check)));
+            }
+            if !is_rfc3339(&side.at) {
+                return Err(invalid("at は時差つきの RFC 3339 で書いてください"));
+            }
+        }
+        let mut st = self.scenario_state(scenario);
+        st.virtual_gaps.push(gap);
+        self.write_scenario_state(st)
+    }
+
+    /// 通知済みの記録。v1 では `notified_pass_at` に書く。
+    pub fn mark_notified(&mut self, scenario: &str, event: &str, at: Option<String>) -> CoreResult<()> {
+        self.require_root()?;
+        self.active_entry(scenario)?;
+        let at = at.unwrap_or_else(now_rfc3339);
+        if self.script.version == Version::V1 {
+            let path = self.v1_path(scenario)?;
+            let text = std::fs::read_to_string(&path).map_err(|e| io(e, &path.display().to_string()))?;
+            let updated = set_front_matter(&text, &[("notified_pass_at", at.as_str())]);
+            atomic_write(&path, &updated).map_err(|e| io(e, &path.display().to_string()))?;
+            return self.reload();
+        }
+        let mut st = self.scenario_state(scenario);
+        st.notified.insert(event.to_string(), at);
+        self.write_scenario_state(st)
+    }
+
+    /// 再実行用スクリプトの置き場所（ルートからの相対パス、18.6）。
+    pub fn script_path(&self, scenario: &str, check: &str) -> String {
+        join_rel(&self.script.state_dir(), &format!("scripts/{scenario}/{check}.sh"))
+    }
+
+    /// 再実行用スクリプトが今の定義で使えるか（見出し行の def-hash が今の定義ハッシュと一致するか）。
+    pub fn script_is_current(&self, scenario: &str, check: &str) -> bool {
+        let Some(def) = self.script.scenario(scenario).and_then(|e| e.check(check)) else { return false };
+        let path = self.abs(&self.script_path(scenario, check));
+        let Ok(text) = std::fs::read_to_string(path) else { return false };
+        text.lines()
+            .take(10)
+            .any(|l| l.strip_prefix("# def-hash:").map(str::trim) == Some(def.def_hash.as_str()))
+    }
+
+    fn v1_path(&self, scenario: &str) -> CoreResult<std::path::PathBuf> {
+        let e = self.script.scenario(scenario).ok_or_else(|| invalid(format!("シナリオ `{scenario}` がありません")))?;
+        let rel = e.legacy.as_ref().map(|l| l.path.clone()).ok_or_else(|| invalid("v1 のファイルの場所が分かりません"))?;
+        Ok(self.abs(&rel))
+    }
+
+    /// v1 の本文への書き戻し。触る必要のない行は 1 文字も変えない。
+    fn write_back_v1(&mut self, scenario: &str, check: &str, record: &Record) -> CoreResult<()> {
+        let path = self.v1_path(scenario)?;
+        let text = std::fs::read_to_string(&path).map_err(|e| io(e, &path.display().to_string()))?;
+        let marker = match record.state {
+            RecordState::Passed => "x",
+            RecordState::Failed => "!",
+            RecordState::Pending => " ",
+        };
+        let reason = match record.state {
+            RecordState::Failed => record.evidence.summary.clone(),
+            _ => None,
+        };
+        let updated = v1_set_check(&text, check, marker, reason.as_deref())
+            .ok_or_else(|| invalid(format!("チェック `{scenario}/{check}` の行が見つかりません")))?;
+        let updated = v1_recompute(&updated);
+        let by = match record.by {
+            By::Human => "manual".to_string(),
+            other => record.actor.clone().unwrap_or_else(|| other.as_str().to_string()),
+        };
+        let at = record.at.clone().unwrap_or_else(now_rfc3339);
+        let updated = set_front_matter(&updated, &[("last_checked_at", at.as_str()), ("last_checked_by", by.as_str())]);
+        atomic_write(&path, &updated).map_err(|e| io(e, &path.display().to_string()))?;
+        self.reload()
+    }
+}
+
+fn split_keep_newline(text: &str) -> (Vec<String>, bool) {
+    let trailing = text.ends_with('\n');
+    let body = text.strip_suffix('\n').unwrap_or(text);
+    (body.split('\n').map(str::to_string).collect(), trailing)
+}
+
+fn join_lines(lines: &[String], trailing: bool) -> String {
+    let mut out = lines.join("\n");
+    if trailing {
+        out.push('\n');
+    }
+    out
+}
+
+/// v1 のチェック行の状態記号を置き換え、直後の `reason` 行を差し替える。
+pub(crate) fn v1_set_check(text: &str, check: &str, marker: &str, reason: Option<&str>) -> Option<String> {
+    let (lines, trailing) = split_keep_newline(text);
+    let mut out: Vec<String> = Vec::with_capacity(lines.len() + 1);
+    let mut found = false;
+    let mut i = 0;
+    let mut in_steps = false;
+    while i < lines.len() {
+        let line = &lines[i];
+        if line.starts_with("### Step ") {
+            in_steps = true;
+        } else if line.starts_with("## ") {
+            in_steps = false;
+        }
+        let matches = !found
+            && in_steps
+            && crate::legacy::parse_v1_check(line).is_some_and(|(_, _, id, _, _)| id == check);
+        if matches {
+            found = true;
+            let close = line[3..].find(']').map(|c| c + 3)?;
+            out.push(format!("- [{marker}]{}", &line[close + 1..]));
+            if i + 1 < lines.len() && lines[i + 1].trim_start().starts_with("- reason:") && lines[i + 1].starts_with([' ', '\t']) {
+                i += 1;
+            }
+            if let Some(r) = reason.map(str::trim).filter(|r| !r.is_empty()) {
+                out.push(format!("  - reason: {r}"));
+            }
+        } else {
+            out.push(line.clone());
+        }
+        i += 1;
+    }
+    found.then(|| join_lines(&out, trailing))
+}
+
+/// v1 のステップの `status`・`failed_check` と front matter の `status` を、チェックの記号から導出し直す。
+pub(crate) fn v1_recompute(text: &str) -> String {
+    let (mut lines, trailing) = split_keep_newline(text);
+    // ステップごとにチェックを集める。
+    struct StepLines {
+        status_line: Option<usize>,
+        failed_line: Option<usize>,
+        heading: usize,
+        checks: Vec<(String, Mode, String)>,
+    }
+    let mut steps: Vec<StepLines> = Vec::new();
+    let mut attributing = true;
+    let mut in_fence = false;
+    for (i, line) in lines.iter().enumerate() {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+        }
+        if in_fence {
+            continue;
+        }
+        if line.starts_with("## ") {
+            attributing = line.trim() == "## ステップ";
+            continue;
+        }
+        if line.starts_with("### Step ") {
+            steps.push(StepLines { status_line: None, failed_line: None, heading: i, checks: Vec::new() });
+            attributing = true;
+            continue;
+        }
+        if !attributing {
+            continue;
+        }
+        let Some(step) = steps.last_mut() else { continue };
+        if line.starts_with("- status:") && step.checks.is_empty() {
+            step.status_line = Some(i);
+        } else if line.starts_with("- failed_check:") && step.checks.is_empty() {
+            step.failed_line = Some(i);
+        } else if let Some((marker, mode, id, _, _)) = crate::legacy::parse_v1_check(line) {
+            step.checks.push((marker, mode, id));
+        }
+    }
+    let inputs: Vec<Vec<CheckInput>> = steps
+        .iter()
+        .map(|s| {
+            s.checks
+                .iter()
+                .map(|(m, mode, _)| CheckInput {
+                    auto: mode.counts_as_auto(),
+                    status: match crate::legacy::marker_state(m) {
+                        Some(RecordState::Passed) => CheckStatus::Passed,
+                        Some(RecordState::Failed) => CheckStatus::Failed,
+                        _ => CheckStatus::Pending,
+                    },
+                })
+                .collect()
+        })
+        .collect();
+    let (statuses, failed_at, scenario) = derive_statuses(&inputs);
+    // 後ろから書き換える（行番号がずれないように）。
+    for (idx, step) in steps.iter().enumerate().rev() {
+        let status = statuses[idx].to_string();
+        let failed = failed_at[idx].map(|j| step.checks[j].2.clone());
+        match (step.failed_line, &failed) {
+            (Some(l), Some(f)) => {
+                if lines[l] != format!("- failed_check: {f}") {
+                    lines[l] = format!("- failed_check: {f}");
+                }
+            }
+            (Some(l), None) => {
+                lines.remove(l);
+            }
+            (None, Some(f)) => {
+                let at = step.status_line.map_or(step.heading + 1, |s| s + 1);
+                lines.insert(at, format!("- failed_check: {f}"));
+            }
+            (None, None) => {}
+        }
+        if let Some(l) = step.status_line {
+            let want = format!("- status: {status}");
+            if lines[l].trim_end() != want {
+                lines[l] = want;
+            }
+        }
+    }
+    let text = join_lines(&lines, trailing);
+    set_front_matter(&text, &[("status", &scenario.to_string())])
+}
+
+/// front matter の `key: value` の行だけを置き換える（なければ閉じの `---` の前に足す）。
+pub(crate) fn set_front_matter(text: &str, pairs: &[(&str, &str)]) -> String {
+    let (mut lines, trailing) = split_keep_newline(text);
+    if lines.first().map(|l| l.trim()) != Some("---") {
+        return text.to_string();
+    }
+    let Some(end) = lines.iter().skip(1).position(|l| l.trim() == "---").map(|i| i + 1) else {
+        return text.to_string();
+    };
+    let mut insert_at = end;
+    for (key, value) in pairs {
+        let prefix = format!("{key}:");
+        let want = format!("{key}: {value}");
+        match lines[1..insert_at].iter().position(|l| l.starts_with(&prefix)) {
+            Some(pos) => {
+                if lines[pos + 1] != want {
+                    lines[pos + 1] = want;
+                }
+            }
+            None => {
+                lines.insert(insert_at, want);
+                insert_at += 1;
+            }
+        }
+    }
+    join_lines(&lines, trailing)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const V1: &str = "---\nid: demo\ntitle: \"デモ: 引用\"\npriority: P1\nstatus: pending\nlast_checked_at: null\nkantoku_plan_id: \"plan-1\"\n---\n\n## 概要\n本文。\n\n## ステップ\n\n### Step 1: 最初\n- status: pending\n\n- [ ] [auto] s1-c1: 一つ目\n- [-] [manual] s1-c2: 飛ばした\n- [X] [auto] s1-c3: 大文字\n\n## メモ\n- [ ] これはチェックではない\n";
+
+    #[test]
+    fn v1_write_back_changes_only_needed_lines() {
+        let t = v1_set_check(V1, "s1-c1", "!", Some("動かない")).unwrap();
+        let t = v1_recompute(&t);
+        let t = set_front_matter(&t, &[("last_checked_at", "2026-12-02T10:00:00+09:00"), ("last_checked_by", "manual")]);
+        assert!(t.contains("- [!] [auto] s1-c1: 一つ目\n  - reason: 動かない\n"));
+        assert!(t.contains("- [-] [manual] s1-c2: 飛ばした"));
+        assert!(t.contains("- [X] [auto] s1-c3: 大文字"));
+        assert!(t.contains("- status: failed\n- failed_check: s1-c1\n"));
+        assert!(t.contains("\nstatus: failed\n"));
+        assert!(t.contains("title: \"デモ: 引用\"\n"));
+        assert!(t.contains("kantoku_plan_id: \"plan-1\"\n"));
+        assert!(t.contains("last_checked_by: manual\n---"));
+        assert!(t.ends_with("## メモ\n- [ ] これはチェックではない\n"));
+        // 通過に戻すと failed_check の行は消え、reason も消える。
+        let t2 = v1_recompute(&v1_set_check(&t, "s1-c1", "x", None).unwrap());
+        assert!(!t2.contains("failed_check"));
+        assert!(!t2.contains("reason"));
+        assert!(t2.contains("- [x] [auto] s1-c1: 一つ目\n- [-]"));
+    }
+}

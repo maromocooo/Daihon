@@ -1,5 +1,46 @@
-//! Daihon の台本形式を解釈する共通クレート。
+//! Daihon の台本形式（v1・v2）を解釈する共通クレート。
 //!
-//! `model` は v1（1 ファイル 1 シナリオ）の厳密な読み書きと形式チェック。
+//! - 版の判定と読み込み: [`Project`]（寛容に読み、モデルと指摘の両方を返す）
+//! - 形式チェック: [`Report`]・[`RULES`]（規則コードと重さの表）
+//! - 状態の導出: [`status_report`]
+//! - 状態の読み書き: [`Project::record_check`] など（`record` モジュール）
+//! - 相手ごとの見せ方: [`worker_context`]・[`yakusha_context`]
+//! - 差分: [`diff`]
+//! - 仕様の本文: [`SPEC_MARKDOWN`]
+//!
+//! `model` は v1（1 ファイル 1 シナリオ）の厳密な読み書きと形式チェック（従来の `daihon::model`）。
 
+pub mod common;
+pub mod config;
+pub mod derive;
+pub mod diff;
+pub mod issue;
+pub mod legacy;
+pub(crate) mod md;
 pub mod model;
+pub mod project;
+pub mod record;
+pub mod scaffold;
+pub mod script;
+pub mod source;
+pub mod state;
+pub mod v2;
+pub(crate) mod validate;
+pub mod view;
+
+pub use config::CoreConfig;
+pub use derive::{
+    ApprovalStatus, CheckStatus, ScenarioView, SpikeStatus, Status, StatusReport, approval_status, spike_status,
+    status_report, status_report_at, untriaged_findings,
+};
+pub use diff::{DiffEntry, DiffKind, diff, render_diff};
+pub use issue::{Issue, RULES, Report, Rule, Severity};
+pub use project::{CoreError, CoreResult, Detected, Project, detect};
+pub use record::{CheckRecord, SpikeResultInput};
+pub use script::{Check, Dependency, Detail, Mode, Persona, ScenarioEntry, Script, Spike, Version};
+pub use source::{FsSource, MemSource, ScriptSource};
+pub use state::{By, Evidence, Finding, FindingFrom, Outcome, Record, RecordState, Rehearsal, SpikeVerdict, VirtualGap};
+pub use view::{WorkerContext, YakushaContext, next_actionable, worker_context, yakusha_context};
+
+/// 台本の形式仕様（`docs/scenario-format.md`）の本文。Sakka がプロンプトに差し込むときに使う。
+pub const SPEC_MARKDOWN: &str = include_str!("../../../docs/scenario-format.md");
