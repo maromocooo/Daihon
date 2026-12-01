@@ -279,7 +279,7 @@ v2 の `state/` の場所は常に `<台本ディレクトリ>/state/` で、設
 | `daihon check <scenario-id> <check-id> --pass\|--fail\|--reset [--reason <文>] [--device <実機の説明>] [--actor <名前>]` | `state/scenarios/<id>.json` に `by: human` の記録（v1 のプロジェクトでは 6 章どおり本文に書き戻す） |
 | `daihon check <scenario-id> <check-id> --fail --reason <文> --gap <仮想側のチェック id>` | 上に加えて、仮想テストの穴（18.2） |
 | `daihon check <scenario-id> <check-id> --foundation --pass\|--fail [--target <箱のパス>]` | 土台確認の記録（18.2） |
-| `daihon check spike <spike-id> --go\|--conditional <条件>\|--no-go --reason <根拠> [--box <箱の場所>]` | `state/spikes/<id>.json` に `by: human` の結果 |
+| `daihon check spike <spike-id> --go\|--conditional <条件>\|--no-go --reason <根拠> [--unmet <合格条件 id,…>] [--box <箱の場所>]` | `state/spikes/<id>.json` に `by: human` の結果。`--unmet`（`--no-go`・`--conditional` のときだけ）に渡した合格条件は `criteria` に `unmet` として書く。定義にない id があれば終了コード 1 で、何も書かない |
 | `daihon approve persona <persona-id> [--by <名前>]` | `state/approvals.json`（確認を求めずに記録する。ないペルソナは終了コード 1 で、何も書かない） |
 
 読むだけのコマンド: `daihon validate [パス]`・`daihon status [--json]`・`daihon context [--scenario <id>] [--for worker|yakusha] [--persona <id>] [--json]`（10.2 の抜き出し）・`daihon diff [--since <git の ref>]`（21 章）・`daihon spec`（この文書を出力）。台本を作るコマンド: `daihon init --v2 [--project <id>] [--title <表示名>]`（雛形）・`daihon migrate [--project <id>] [--dry-run]`（22.3）。`.daihon.toml` は今いるディレクトリ（または `--workdir`）でだけ探し、親へは遡らない。
@@ -909,7 +909,7 @@ Kantoku が `state/findings/` に置いた発見（18.5）を、Sakka がどう�
 | `history` | 任意 | 配列 | 以前の結果（`history` を除く同じ形。古い順） |
 
 - `go` なのに `unmet` の合格条件がある、`conditional` なのに `conditions` がない、`criteria` に定義にない id がある（定義ハッシュが一致するとき）は形式エラー（`V2-STATE-SPIKE`）。
-- `no_go` なのに `unmet` が 1 つもなければ警告（`V2-STATE-SPIKE-NOUNMET`）。
+- `no_go` なのに `unmet` が 1 つもなければ警告（`V2-STATE-SPIKE-NOUNMET`）人が記録するときは `daihon check spike <spike-id> --no-go --reason <根拠> --unmet p1,p3` のように、満たせなかった合格条件を渡す（10.1）。
 - `no_go`・`conditional` が出たら、Kantoku は発見（`kind: spike-result`）を置く。Sakka がユーザーと「代替案でいくか、その機能を作らないか」を相談し、決めたことを台本に書く。
 
 ### 18.4 `state/approvals.json`

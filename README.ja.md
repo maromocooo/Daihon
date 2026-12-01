@@ -61,7 +61,7 @@ v1 の台本（`scenarios/*.md`）は移さなくてもそのまま使えます�
 | `daihon validate [path] [--json]` | 形式と状態の整合性をチェックする（v1・v2） |
 | `daihon status [--json]` | シナリオ一覧と進み具合（v2: ペルソナ・シナリオ 1 行・根拠・先行調査・人の確認・未仕分けの発見） |
 | `daihon context [--scenario <id>] [--for worker\|yakusha] [--json]` | 次のシナリオについて、作業エージェント（または Yakusha）に渡すもの |
-| `daihon check <シナリオ> <チェック> --pass\|--fail\|--reset` | 人が確かめた結果を記録する（v2 は `state/` に `by: human`、v1 は本文に書き戻す）。`daihon check spike <id> --go\|--conditional <条件>\|--no-go` で先行調査の結果 |
+| `daihon check <シナリオ> <チェック> --pass\|--fail\|--reset` | 人が確かめた結果を記録する（v2 は `state/` に `by: human`、v1 は本文に書き戻す）。`daihon check spike <id> --go\|--conditional <条件>\|--no-go --reason <根拠> [--unmet p1,p2]` で先行調査の結果（`--unmet` は満たせなかった合格条件） |
 | `daihon approve persona <id>` | ペルソナを承認する（v2） |
 | `daihon diff [--since <ref>] [--json]` | git の 2 つの時点のシナリオ一覧を比べる（v2） |
 | `daihon spec` | 形式の仕様を出す |

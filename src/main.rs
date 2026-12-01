@@ -144,7 +144,7 @@ enum Commands {
         args: Vec<String>,
     },
 
-    /// 人が実機で確かめた結果を記録する（v2: state/ に by: human で記録。`daihon check spike <id> --go` で先行調査の結果）
+    /// 人が実機で確かめた結果を記録する（v2: state/ に by: human で記録。`daihon check spike <id> --go|--conditional <条件>|--no-go --reason <根拠> [--unmet p1,p2]` で先行調査の結果）
     Check {
         /// 対象のシナリオ ID（先行調査の結果を記録するときは `spike`）
         scenario_id: String,
@@ -207,6 +207,10 @@ enum Commands {
         /// v2: 先行調査の結果「不可」
         #[arg(long, conflicts_with_all = ["go", "conditional", "pass", "fail", "reset"])]
         no_go: bool,
+
+        /// v2: 先行調査で満たせなかった合格条件の id（カンマ区切り。例: p1,p3。--no-go か --conditional と一緒に）
+        #[arg(long, value_delimiter = ',', num_args = 1.., conflicts_with_all = ["go", "pass", "fail", "reset"])]
+        unmet: Vec<String>,
 
         /// v2: 先行調査の再現できる箱の場所
         #[arg(long = "box")]
@@ -489,6 +493,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             go,
             conditional,
             no_go,
+            unmet,
             box_path,
         } => {
             if dir.is_none()
@@ -509,13 +514,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     go,
                     conditional,
                     no_go,
+                    unmet,
                     r#box: box_path,
                 };
                 println!("{}", v2cmd::run_check(&mut project, &args)?);
                 return Ok(ExitCode::SUCCESS);
             }
-            if foundation || gap.is_some() || go || no_go || conditional.is_some() {
-                bail!("--foundation・--gap・--go・--conditional・--no-go は v2 の台本だけで使えます");
+            if foundation || gap.is_some() || go || no_go || conditional.is_some() || !unmet.is_empty() {
+                bail!("--foundation・--gap・--go・--conditional・--no-go・--unmet は v2 の台本だけで使えます");
             }
             let new_state = if pass {
                 CheckState::Passed
