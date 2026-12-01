@@ -2,13 +2,12 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::process::Command;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Result, anyhow, bail};
 use daihon_core::derive::{CheckStatus, ScenarioView, Status, StatusReport};
 use daihon_core::state::{By, Evidence, GapSide, RecordState, SpikeVerdict, VirtualGap};
 use daihon_core::{
-    CheckRecord, CoreConfig, Detected, FsSource, MemSource, Mode, Project, Report, SpikeResultInput, Version,
+    CheckRecord, CoreConfig, Detected, FsSource, Mode, Project, Report, SpikeResultInput, Version,
     status_report,
 };
 
@@ -20,13 +19,6 @@ pub fn open_if_v2(root: &Path) -> Option<Project> {
         Detected::V2 { .. } => Project::open(root).ok(),
         _ => None,
     }
-}
-
-/// v2 の台本で、v1 専用のコマンドを断るときの文。
-pub fn v1_only_message(command: &str) -> String {
-    format!(
-        "`daihon {command}` は v1 の台本（scenarios/*.md）向けです。v2 の台本では、見張り・修正ループ・通知は Kantoku、シナリオの登録は Sakka を使ってください（状態の確認は `daihon status`、人の確認の記録は `daihon check`）"
-    )
 }
 
 /// 形式チェックの結果を表示する。戻り値はエラーがないか。
@@ -345,36 +337,6 @@ pub fn run_check(project: &mut Project, a: &CheckArgs) -> Result<String> {
     let r = status_report(&project.script);
     let status = r.scenario(&a.scenario).map(|v| v.status.label()).unwrap_or("");
     Ok(format!("記録しました: {}/{} -> {state:?}（シナリオの状態: {status}）", a.scenario, a.check))
-}
-
-/// git の過去の時点の台本を、メモリ上のファイルとして取り出す。
-pub fn git_source_at(root: &Path, rev: &str, script_dir: &str) -> Result<MemSource> {
-    let ls = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["ls-tree", "-r", "--name-only", rev, "--", script_dir, daihon_core::config::CONFIG_FILE])
-        .output()
-        .context("git を実行できません")?;
-    if !ls.status.success() {
-        bail!("git ls-tree {rev} に失敗しました: {}", String::from_utf8_lossy(&ls.stderr).trim());
-    }
-    // ls-tree の出力は -C のディレクトリからの相対パス（--full-name を付けない）。
-    let mut mem = MemSource::default();
-    for path in String::from_utf8_lossy(&ls.stdout).lines() {
-        let show = Command::new("git").arg("-C").arg(root).args(["show", &format!("{rev}:./{path}")]).output()?;
-        if show.status.success() {
-            mem.insert(path.to_string(), String::from_utf8_lossy(&show.stdout).into_owned());
-        }
-    }
-    Ok(mem)
-}
-
-/// 中身のない v2 の台本（過去の時点に台本がなかったときの比較相手）。
-pub fn empty_script(dir: &str) -> Project {
-    let mut mem = MemSource::default();
-    mem.insert(format!("{dir}/spec.md"), "---\ndaihon: 2\nproject: empty\n---\n\n## 目的\n-\n");
-    mem.insert(format!("{dir}/scenarios.md"), "## シナリオ\n");
-    Project::load_v2(&mem, &CoreConfig { script_dir: dir.to_string(), ..CoreConfig::default() }, dir)
 }
 
 /// `.daihon.toml` の雛形に `script_dir` の行を足す。

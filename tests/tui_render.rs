@@ -165,6 +165,7 @@ fn tui_renders_repository_sample_scenarios() {
     assert!(screen.contains("rio-herdr-cross-machine"));
     assert!(screen.contains("Step 2 [FAIL]"));
     assert!(screen.contains("[ト書き]"));
+    assert!(screen.contains("[親待]"), "親が未通過のト書きは親待ちと出るべき:\n{screen}");
 }
 
 #[test]
@@ -332,159 +333,9 @@ status: pending
 }
 
 #[test]
-fn tui_displays_drift_badge_and_banner_when_scenario_stagnates() {
-    use daihon::config::DriftConfig;
-    use daihon::model::ScenarioStatus;
-    use daihon::watcher::WatchRunReport;
-
-    let dir = TempDir::new().unwrap();
-    let scenarios_dir = dir.path().join("scenarios");
-    let state_dir = dir.path().join(".daihon");
-    let runs_dir = state_dir.join("runs");
-    fs::create_dir_all(&scenarios_dir).unwrap();
-    fs::create_dir_all(&runs_dir).unwrap();
-
-    fs::copy(
-        "examples/scenarios/01-rio-herdr-cross-machine.md",
-        scenarios_dir.join("01-rio-herdr-cross-machine.md"),
-    )
-    .unwrap();
-
-    for i in 1..=3 {
-        let rep = WatchRunReport {
-            run_id: format!("20261125-20000{i}-000"),
-            scenario_id: "rio-herdr-cross-machine".to_string(),
-            scenario_path: scenarios_dir.join("01-rio-herdr-cross-machine.md"),
-            watcher_agent: "codex".to_string(),
-            started_at: "2026-11-25T20:00:00+09:00".to_string(),
-            finished_at: "2026-11-25T20:00:10+09:00".to_string(),
-            previous_status: ScenarioStatus::Failed,
-            new_status: ScenarioStatus::Failed,
-            stopped_step: Some(2),
-            stopped_check: Some("s2-c2".to_string()),
-            stopped_reason: Some("未実装".to_string()),
-            step_results: Vec::new(),
-            notified: false,
-            git_head: None,
-            worktree_fingerprint: Some(format!("fp-{i}")),
-            drift: None,
-            report_path: runs_dir.join(format!("20261125-20000{i}-000-rio-herdr-cross-machine.json")),
-        };
-        fs::write(&rep.report_path, serde_json::to_string_pretty(&rep).unwrap()).unwrap();
-    }
-
-    let app = App::load_with_state(&scenarios_dir, &state_dir, DriftConfig::default()).unwrap();
-    let mut terminal = Terminal::new(TestBackend::new(130, 34)).unwrap();
-    terminal.draw(|f| render(f, &app)).unwrap();
-
-    let screen = buffer_to_string(&terminal);
-    assert!(screen.contains("[DRIFT x3]"), "一覧に [DRIFT x3] が出るべき:\n{screen}");
-    assert!(screen.contains("ドリフト検知"), "詳細にドリフト警告が出るべき:\n{screen}");
-}
-
-#[test]
-fn tui_togaki_modal_resolves_parent_and_renders_input_generating_and_preview_states() {
-    use daihon::model::Priority;
-    use daihon::register::{OverlapFinding, PriorityProposal, RegistrationProposal};
-    use daihon::tui::app::{DraftTarget, ModalState};
-
-    let mut app = App::load(Path::new("examples/scenarios")).expect("load sample scenarios");
-
-    // 1. Selected entry 0 is parent `rio-herdr-cross-machine`; pressing `t` targets it.
-    app.open_togaki_modal();
-    match &app.modal {
-        ModalState::Input {
-            target: DraftTarget::Togaki { parent_id, .. },
-            ..
-        } => assert_eq!(parent_id, "rio-herdr-cross-machine"),
-        other => panic!("expected Input modal for parent, got {other:?}"),
-    }
-
-    // Render input modal with Japanese text.
-    if let ModalState::Input { input, .. } = &mut app.modal {
-        input.push_str("遅延が 50ms 以内に収まること");
-    }
-    let mut terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
-    terminal.draw(|f| render(f, &app)).unwrap();
-    let input_screen = buffer_to_string(&terminal);
-    assert!(input_screen.contains("ト書き（Togaki）を追加"));
-    assert!(input_screen.contains("遅延が 50ms 以内に収まること"));
-
-    // 2. Selecting child Togaki (entry 1) and pressing `t` resolves back to its parent scenario!
-    app.close_modal(None);
-    app.next();
-    assert_eq!(
-        app.selected_scenario().unwrap().scenario.front_matter.id,
-        "rio-herdr-reconnect-latency"
-    );
-    app.open_togaki_modal();
-    match &app.modal {
-        ModalState::Input {
-            target: DraftTarget::Togaki { parent_id, .. },
-            ..
-        } => assert_eq!(parent_id, "rio-herdr-cross-machine"),
-        other => panic!("expected sibling Togaki to attach to same parent, got {other:?}"),
-    }
-
-    // 3. Render Generating spinner modal.
-    app.modal = ModalState::Generating {
-        target: DraftTarget::Togaki {
-            parent_id: "rio-herdr-cross-machine".to_string(),
-            parent_title: "Rio から herdr".to_string(),
-        },
-        input: "遅延が 50ms 以内に収まること".to_string(),
-        tick: 2,
-    };
-    terminal.clear().unwrap();
-    terminal.draw(|f| render(f, &app)).unwrap();
-    let gen_screen = buffer_to_string(&terminal);
-    assert!(gen_screen.contains("ト書き生成中"));
-
-    // 4. Render Preview confirmation modal.
-    let sample_sc = app.selected_scenario().unwrap().scenario.clone();
-    app.modal = ModalState::Preview {
-        target: DraftTarget::Togaki {
-            parent_id: "rio-herdr-cross-machine".to_string(),
-            parent_title: "Rio から herdr".to_string(),
-        },
-        proposal: Box::new(RegistrationProposal {
-            scenario: sample_sc,
-            overlaps: vec![OverlapFinding {
-                existing_id: "rio-herdr-reconnect-latency".to_string(),
-                existing_title: "既存ト書き".to_string(),
-                reason: "遅延チェックが重複".to_string(),
-            }],
-            priority_proposal: PriorityProposal {
-                suggested: Priority::P1,
-                rationale: "品質に直結するため".to_string(),
-            },
-        }),
-        priority: Priority::P0,
-        scroll: 0,
-    };
-    terminal.clear().unwrap();
-    terminal.draw(|f| render(f, &app)).unwrap();
-    let preview_screen = buffer_to_string(&terminal);
-    assert!(
-        preview_screen.contains("ト書きプレビュー確認"),
-        "Preview title missing:\n{preview_screen}"
-    );
-    assert!(
-        preview_screen.contains("重複チェック"),
-        "Overlap missing:\n{preview_screen}"
-    );
-    assert!(
-        preview_screen.contains("[y/Enter] 保存"),
-        "Action bar missing:\n{preview_screen}"
-    );
-}
-
-#[test]
-fn tui_toggles_manual_checks_in_detail_pane_and_renders_watch_abort_banner() {
-    use daihon::config::{DriftConfig, NotifyConfig};
+fn tui_toggles_manual_checks_in_detail_pane_and_writes_back_to_markdown() {
     use daihon::model::ScenarioStatus;
     use daihon::tui::app::FocusPane;
-    use daihon::watcher::drift::record_watch_abort;
 
     let dir = TempDir::new().unwrap();
     let scenarios_dir = dir.path().join("scenarios");
@@ -515,21 +366,7 @@ status: ready_for_manual
     )
     .unwrap();
 
-    // #9: Record a watch abort so TUI shows `[中断]` badge and banner.
-    record_watch_abort(&state_dir, "manual-demo", "codex", true, "usage limit reached").unwrap();
-
-    let notify_cfg = NotifyConfig {
-        dry_run: true,
-        topic: Some("test-topic".to_string()),
-        ..NotifyConfig::default()
-    };
-    let mut app = App::load_with_config(
-        &scenarios_dir,
-        &state_dir,
-        DriftConfig::default(),
-        notify_cfg,
-    )
-    .unwrap();
+    let mut app = App::load(&scenarios_dir).unwrap();
 
     // #10: Jump directly to first unpassed [manual] check (`s1-c2`, index 1).
     app.focus_manual_checks();
@@ -539,17 +376,12 @@ status: ready_for_manual
     let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
     terminal.draw(|f| render(f, &app)).unwrap();
     let before = buffer_to_string(&terminal);
-    assert!(before.contains("[中断]"), "一覧に [中断] バッジが出るべき:\n{before}");
-    assert!(
-        before.contains("前回の見張り実行が中断しました"),
-        "詳細に中断バナーが出るべき:\n{before}"
-    );
     assert!(
         before.contains("▸ [ ] [manual] s1-c2:"),
         "選択中の manual チェックに ▸ カーソルが出るべき:\n{before}"
     );
 
-    // Toggle selected [manual] check -> Passed -> whole scenario transitions to Passed & records dry-run notify!
+    // Toggle selected [manual] check -> Passed -> whole scenario transitions to Passed (no notification: Kantoku's job).
     app.toggle_selected_check_passed();
     assert_eq!(
         app.selected_scenario().unwrap().scenario.front_matter.status,
@@ -557,5 +389,59 @@ status: ready_for_manual
     );
     let saved = fs::read_to_string(&sc_path).unwrap();
     assert!(saved.contains("- [x] [manual] s1-c2:"));
-    assert!(state_dir.join("notifications.jsonl").exists());
+    assert!(!state_dir.join("notifications.jsonl").exists());
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let dest = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &dest);
+        } else {
+            fs::copy(entry.path(), dest).unwrap();
+        }
+    }
+}
+
+#[test]
+fn tui_v2_shows_progress_and_records_manual_checks_as_human() {
+    use daihon::tui::app::FocusPane;
+    use daihon::tui::v2::{V2App, render as render_v2};
+    use daihon_core::state::RecordState;
+
+    let tmp = TempDir::new().unwrap();
+    copy_dir(Path::new("examples/v2"), tmp.path());
+    let mut app = V2App::open(tmp.path()).unwrap();
+
+    let mut terminal = Terminal::new(TestBackend::new(160, 40)).unwrap();
+    terminal.draw(|f| render_v2(f, &app)).unwrap();
+    let screen = buffer_to_string(&terminal);
+    for expected in ["作業中", "止まっている", "人の確認待ち", "詳細なし", "見送り", "session-start", "[待ち]"] {
+        assert!(screen.contains(expected), "{expected}:\n{screen}");
+    }
+
+    // done-notify: Tab jumps to the first [manual] check that has not passed.
+    app.selected = app.report.scenarios.iter().position(|s| s.id == "done-notify").unwrap();
+    app.toggle_focus();
+    assert_eq!(app.focus, FocusPane::Detail);
+    let check = app.selected_check().unwrap();
+    assert_eq!(check.mode, daihon_core::Mode::Manual);
+    let check_id = check.id.clone();
+    terminal.draw(|f| render_v2(f, &app)).unwrap();
+    let screen = buffer_to_string(&terminal);
+    assert!(screen.contains("▸ [ ] [manual:") && screen.contains(&check_id), "{screen}");
+
+    app.toggle_selected_passed();
+    let state = fs::read_to_string(tmp.path().join("daihon/state/scenarios/done-notify.json")).unwrap();
+    assert!(state.contains("\"by\": \"human\""), "{state}");
+    assert!(app.status_message.as_deref().unwrap_or("").contains("記録しました"), "{:?}", app.status_message);
+
+    // [auto] checks are not recorded from the TUI.
+    app.selected_check = app.checks().iter().position(|c| c.mode == daihon_core::Mode::Auto).unwrap();
+    let before = fs::read_to_string(tmp.path().join("daihon/state/scenarios/done-notify.json")).unwrap();
+    app.record_selected(RecordState::Failed);
+    assert!(app.status_message.as_deref().unwrap_or("").contains("Kantoku"));
+    assert_eq!(before, fs::read_to_string(tmp.path().join("daihon/state/scenarios/done-notify.json")).unwrap());
 }

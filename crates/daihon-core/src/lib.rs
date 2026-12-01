@@ -5,7 +5,7 @@
 //! - 状態の導出: [`status_report`]
 //! - 状態の読み書き: [`Project::record_check`] など（`record` モジュール）
 //! - 相手ごとの見せ方: [`worker_context`]・[`yakusha_context`]
-//! - 差分: [`diff`]
+//! - 差分: [`diff`]。git の過去の時点の台本は [`git_source_at`]・[`Project::at_git_rev`]、比べる相手がないときは [`Project::empty_v2`]
 //! - 仕様の本文: [`SPEC_MARKDOWN`]
 //!
 //! `model` は v1（1 ファイル 1 シナリオ）の厳密な読み書きと形式チェック（従来の `daihon::model`）。
@@ -14,6 +14,7 @@ pub mod common;
 pub mod config;
 pub mod derive;
 pub mod diff;
+pub mod git;
 pub mod issue;
 pub mod legacy;
 pub(crate) mod md;
@@ -34,6 +35,7 @@ pub use derive::{
     status_report, status_report_at, untriaged_findings,
 };
 pub use diff::{DiffEntry, DiffKind, diff, render_diff};
+pub use git::git_source_at;
 pub use issue::{Issue, RULES, Report, Rule, Severity};
 pub use project::{CoreError, CoreResult, Detected, Project, detect, find_v2_dir};
 pub use record::{CheckRecord, SpikeResultInput};

@@ -1,24 +1,21 @@
 ---
 name: daihon
 description: >-
-  シナリオ駆動の開発ハーネス（scenario CLI）を呼び出して、シナリオ登録・見張り実行・状況表示・
-  足りない機能の実装ループを行うための Codex 連携スキル。
+  台本（仕様・シナリオ・チェック）の進み具合を daihon CLI で確かめ、
+  次に着手するシナリオの手順とチェックを受け取る。台本には書き込まない。
 ---
 
 # Daihon Workflow (`codex`)
 
-`codex` セッション内からシナリオ駆動の開発ハーネス（`daihon` CLI）を呼び出す手順です。
-`.agents/skills/daihon/SKILL.md` は `agy` と共通配置でき、Codex からも自動で検出されます。
+Daihon は台本の形式と、仕様・シナリオ・実装の進み具合を管理します。作業エージェントは読むだけです。
 
-## コマンド一覧
+## 使うコマンド
+- 進み具合: `daihon status`（機械で読むなら `daihon status --json`。人が見るときは `daihon tui` を案内する）
+- 次に着手するシナリオの手順とチェック: `daihon context`（`--scenario <id>` で指定）
+- 形式チェック: `daihon validate`
+- 前の時点からの台本の変化（v2）: `daihon diff --since <ref>`
 
-- **状況の確認**: `daihon status`（または `daihon status --json`）
-- **シナリオ登録**: `daihon register "<自然言語のシナリオ>"`（既存シナリオとの重複・優先度案を確認後に保存）
-- **ト書き（枝葉）登録**: `daihon togaki <parent-id> "<追加条件・派生機能>"`（親シナリオを壊さず子ト書きを追加）
-- **見張り実行**: `daihon watch`（開発役とは別エージェントで自動検証し、結果を `scenarios/*.md` へ書き戻す）
-- **足りない機能の起票・修正**: `daihon fix --plan-only` / `daihon fix`
-- **形式検証**: `daihon validate`
-- **TUI 表示（ユーザー操作用）**: `daihon tui`
-
-## 注意
-- 開発作業を `codex` で行っている場合、見張り役には別エージェント（例: `--watcher agy` または `.daihon.toml` の `agents.watcher = "agy"`）を指定してください。
+## ほかの道具に任せること
+- 台本を書く・直す（シナリオの追加、要件・手順の変更）: Sakka（`sakka write` / `sakka add "…"`）。ユーザーに頼む。
+- 見張り・修正ループ・通知: Kantoku（`kantoku watch --root .` / `kantoku daemon` / `kantoku notify`）。
+- 人が実機で確かめた結果の記録: 人が `daihon check <scenario-id> <check-id> --pass|--fail` を使う。エージェントは代わりに付けない。

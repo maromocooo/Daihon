@@ -14,7 +14,7 @@ UI・HTTP のクレートには依存しません（serde・serde_json・serde_y
 | やりたいこと | 使うもの |
 | :--- | :--- |
 | 台本を探して読む（9.2 の版の判定。寛容に読み、モデルと指摘の両方を返す） | `Project::open(root)`、`Project::load(&dyn ScriptSource)`、`Project::open_path(path)`、`detect`、`find_v2_dir` |
-| 読み出し元を差し替える（git の過去の時点など） | `FsSource`、`MemSource`、`ScriptSource` |
+| 読み出し元を差し替える（git の過去の時点など） | `FsSource`、`MemSource`、`ScriptSource`。git の過去の時点は `git_source_at(root, rev, script_dir)`（外部コマンドの `git` を呼ぶ） |
 | 形式チェックの結果 | `project.report`（`Report`: `errors()`・`warnings()`・`issues`）。規則の表は `RULES`（コード・重さ・要約） |
 | 中身のモデル | `project.script`（`Script`: `spec`・`personas`・`scenarios`（`ScenarioEntry`）・`spikes`・`triage`・`state`） |
 | 状態の導出（19 章） | `status_report(&script)` → `StatusReport`（`scenarios: Vec<ScenarioView>`・`spikes`・`personas`・`untriaged`）。`derive::check_status`、`derive::derive_statuses`、`spike_status`、`approval_status` |
@@ -22,7 +22,7 @@ UI・HTTP のクレートには依存しません（serde・serde_json・serde_y
 | そのほかの記録（v2 だけ） | `record_foundation`・`record_spike(SpikeResultInput)`・`approve_persona`・`add_finding(Finding)`・`add_rehearsal(Rehearsal)`・`add_virtual_gap(VirtualGap)`・`mark_notified`（v1 は `notified_pass_at`） |
 | 再実行用スクリプト | `project.script_path(scenario, check)`（ルートからの相対パス）、`project.script_is_current(scenario, check)` |
 | 作業エージェント・Yakusha に渡すもの（10.2） | `worker_context(&script, id)`、`yakusha_context(&script, id, persona)`（どちらも `render_markdown()` つき）、`next_actionable(&script)` |
-| 一覧レベルの差分（21 章） | `diff(&old.script, &new.script)` → `Vec<DiffEntry>`、`render_diff` |
+| 一覧レベルの差分（21 章） | `diff(&old.script, &new.script)` → `Vec<DiffEntry>`、`render_diff`。比べる相手は `Project::at_git_rev(root, rev, dir)`（その時点に v2 の台本がなければ空の台本）、`Project::load_v2_or_empty(&src, dir)`、`Project::empty_v2(dir)` |
 | 未仕分けの発見 | `untriaged_findings(&script)`（`StatusReport::untriaged` にも入る） |
 | 台本を作る | `scaffold::init_v2`、`scaffold::migrate_v1`、`scaffold::write_scaffold`、v1 のシナリオの新規作成 `scaffold::render_v1_scenario`・`append_v1_steps`・`create_new_file` |
 | 従来の v1 の厳密な読み書き | `daihon_core::model`（`validate_path`・`validate_str`・`Scenario` など。従来の `daihon::model`） |
@@ -77,13 +77,11 @@ let prompt = ctx.render_markdown(); // ペルソナのファイル＋行の説�
 ### 差分（Sakka が「今回足した・変えたシナリオ」を見せる）
 
 ```rust
-use daihon_core::{MemSource, Project, diff, render_diff};
+use daihon_core::{Project, diff, render_diff};
 
-let mut old = MemSource::default();
-old.insert("daihon/spec.md", spec_at_last_commit);      // git show などで取り出した過去の時点
-old.insert("daihon/scenarios.md", list_at_last_commit);
-let before = Project::load(&old)?;
 let now = Project::open(repo)?;
+// git の HEAD の時点の台本（その時点に台本がなければ空の台本なので、全部「足した」になる）
+let before = Project::at_git_rev(repo, "HEAD", &now.script.dir)?;
 print!("{}", render_diff(&diff(&before.script, &now.script)));
 // + quiet-hours [P3] @solo-dev: 夜は通知を止める
 // ~ session-start: チェック変更 s1-c2
