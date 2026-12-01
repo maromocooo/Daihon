@@ -66,6 +66,7 @@ pub const RULES: &[Rule] = &[
     r("V2-DETAIL-SECTION", E, "詳細ファイルの見出しが不正"),
     r("V2-DETAIL-REQ", E, "要件の行が不正"),
     r("V2-DETAIL-STEP", E, "ステップが不正"),
+    r("V2-DETAIL-OVERVIEW-CODE", W, "## 概要 にインラインコードがある（操作手順を書いていないか）"),
     r("V2-CHECK-SYNTAX", E, "チェック行の文法"),
     r("V2-CHECK-DUP-ID", E, "シナリオの中でチェック・要件の id が重複している"),
     r("V2-CHECK-ARROW", E, "操作と期待の区切りが 1 つでない、どちらかが空"),

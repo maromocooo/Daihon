@@ -170,6 +170,7 @@ fn warnings() {
     assert_code(&[(d, Some(&replace(d, "- [auto] c1:", "- [manual] c1:")))], "V2-CHECK-MANUAL-REASON");
     assert_code(&[(d, Some(&replace(d, "`ok` と出る", "自動テストで確認できる")))], "V2-CHECK-TESTONLY");
     assert_code(&[(d, Some(&replace(d, "  - covers: r1\n", "")))], "V2-REQ-UNCOVERED");
+    assert_code(&[(d, Some(&replace(d, "A の目的。", "`a run` を打つ。")))], "V2-DETAIL-OVERVIEW-CODE");
     assert_code(&[(d, Some(&replace(d, "- [auto] c1:", "- [manual:physical-input] c1:")))], "V2-RISK-IMPLIED");
     assert_code(&[(d, Some(&replace(d, "id: a\n", "id: a\nhosts:\n  - one\n  - two\n")))], "V2-RISK-IMPLIED");
     assert_code(&[(l, Some(&replace(l, "after: spike:s, a", "after: a")))], "V2-LIST-RISK-NOSPIKE");

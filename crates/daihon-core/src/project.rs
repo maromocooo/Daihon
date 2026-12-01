@@ -209,6 +209,25 @@ impl Project {
     }
 }
 
+/// `path`（ファイルまたはディレクトリ）を含む v2 の台本ディレクトリを探す（`spec.md` に `daihon:` があるディレクトリ）。
+pub fn find_v2_dir(path: &Path) -> Option<PathBuf> {
+    let start = if path.is_dir() { path.to_path_buf() } else { path.parent()?.to_path_buf() };
+    if is_v2_spec(&start.join("spec.md")) {
+        return Some(start);
+    }
+    if path.is_dir() {
+        return None;
+    }
+    let mut cursor = start.parent();
+    while let Some(dir) = cursor {
+        if is_v2_spec(&dir.join("spec.md")) {
+            return Some(dir.to_path_buf());
+        }
+        cursor = dir.parent();
+    }
+    None
+}
+
 fn is_v2_spec(path: &Path) -> bool {
     std::fs::read_to_string(path)
         .map(|t| {

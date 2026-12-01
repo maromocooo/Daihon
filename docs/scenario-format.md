@@ -272,14 +272,17 @@ v2 の `state/` の場所は常に `<台本ディレクトリ>/state/` で、設
 - 例外: v1 からの移行（`daihon migrate`、22.3）は、人が明示的に実行したときに限り中身と状態の両方を作る。
 - 書き手は形式からは検証できない。Kantoku は「作業エージェントのブランチの差分に台本ディレクトリが含まれていたら統合しない」のように運用で守る。
 
-人が記録に使うコマンド（v2。第 2 段以降で実装）:
+人が記録に使うコマンド（v2）:
 
 | コマンド | 書くもの |
 | :--- | :--- |
-| `daihon check <scenario-id> <check-id> --pass\|--fail\|--reset [--reason <文>]` | `state/scenarios/<id>.json` に `by: human` の記録（v1 のプロジェクトでは 6 章どおり本文に書き戻す） |
+| `daihon check <scenario-id> <check-id> --pass\|--fail\|--reset [--reason <文>] [--device <実機の説明>] [--actor <名前>]` | `state/scenarios/<id>.json` に `by: human` の記録（v1 のプロジェクトでは 6 章どおり本文に書き戻す） |
+| `daihon check <scenario-id> <check-id> --fail --reason <文> --gap <仮想側のチェック id>` | 上に加えて、仮想テストの穴（18.2） |
 | `daihon check <scenario-id> <check-id> --foundation --pass\|--fail [--target <箱のパス>]` | 土台確認の記録（18.2） |
-| `daihon check spike <spike-id> --go\|--conditional <条件>\|--no-go --reason <文>` | `state/spikes/<id>.json` に `by: human` の結果 |
-| `daihon approve persona <persona-id>` | `state/approvals.json` |
+| `daihon check spike <spike-id> --go\|--conditional <条件>\|--no-go --reason <根拠> [--box <箱の場所>]` | `state/spikes/<id>.json` に `by: human` の結果 |
+| `daihon approve persona <persona-id> [--by <名前>]` | `state/approvals.json`（確認を求めずに記録する。ないペルソナは終了コード 1 で、何も書かない） |
+
+読むだけのコマンド: `daihon validate [パス]`・`daihon status [--json]`・`daihon context [--scenario <id>] [--for worker|yakusha] [--persona <id>] [--json]`（10.2 の抜き出し）・`daihon diff [--since <git の ref>]`（21 章）・`daihon spec`（この文書を出力）。台本を作るコマンド: `daihon init --v2 [--project <id>] [--title <表示名>]`（雛形）・`daihon migrate [--project <id>] [--dry-run]`（22.3）。`.daihon.toml` は今いるディレクトリ（または `--workdir`）でだけ探し、親へは遡らない。
 
 ### 10.2 誰に何を見せるか
 
@@ -475,7 +478,7 @@ front matter:
 - 要素の間は半角空白 1 つ。区切りの `:` は半角。
 - **説明**: ペルソナがすること・できることを、ユーザーから見える言葉で 1 行。80 文字を超えたら警告（`V2-LIST-LONG`）。
 - **優先度**: `P0`〜`P3`（v1 と同じ。`P0` が最優先）。
-- **ペルソナ**: 稼働中の行は 1 人以上必須（`V2-LIST-PERSONA`）。`personas/<persona-id>.md` が存在すること。同じペルソナを 2 回書かない。先頭のペルソナを主なペルソナとする（通し稽古の既定）。
+- **ペルソナ**: 稼働中の行は 1 人以上必須（`V2-LIST-PERSONA`）。ペルソナだけが欠けた稼働中の行（``- `a` [P0]: …``）は、行の正規表現に合わなくても `V2-LIST-ROW` ではなく `V2-LIST-PERSONA` を出す（優先度が欠けた稼働中の行は `V2-LIST-ROW`）。`personas/<persona-id>.md` が存在すること。同じペルソナを 2 回書かない。先頭のペルソナを主なペルソナとする（通し稽古の既定）。
   - 「どのペルソナがどのシナリオで使うか」を答えられない機能は台本に入れない。そういう機能は `## 見送り` に理由つきで書く。
 - 例:
 
@@ -511,6 +514,7 @@ front matter:
 | `numeric-target` | 遅延・速度・容量などの数値目標がある |
 | `no-prior-art` | 同じことをしている OSS が見つからない |
 
+- モデル（Sakka・Yakusha・判定モデル・強いモデル）に頼ること自体は `third-party-app` に当たらない（プロダクトが他社のアプリやサービスに頼るときだけ立てる）。
 - `x-` で始まる独自のフラグは書ける（中身は検証しない）。それ以外の未知の値は形式エラー（`V2-LIST-RISK`）。
 - リスクフラグがあるのに `after:` に先行調査が 1 つもなければ警告（`V2-LIST-RISK-NOSPIKE`）。
 - 立て忘れの検出（警告 `V2-RISK-IMPLIED`）: 詳細に `[manual:physical-input]` があるのに `input-device` がない／`[manual:os-dialog]` があるのに `os-permission` がない／詳細の `hosts` が 2 つ以上あるのに `multi-machine` がない。
@@ -575,7 +579,7 @@ id: session-start
 
 | 見出し | 必須 | 内容 |
 | :--- | :---: | :--- |
-| `## 概要` | 必須・非空 | 目的と背景。Yakusha に渡すので操作手順を書かない |
+| `## 概要` | 必須・非空 | 目的と背景。Yakusha に渡すので操作手順を書かない（インラインコードがあれば警告 `V2-DETAIL-OVERVIEW-CODE`） |
 | `## 要件` | 任意 | 15.4 |
 | `## ステップ` | 必須 | 15.5 |
 
@@ -613,7 +617,7 @@ id: session-start
 ^- \[(auto|manual)(?::([a-z0-9-]+(?:,[a-z0-9-]+)*))?\](?: \[foundation\])? ([A-Za-z0-9][A-Za-z0-9_-]*): (\S.*)$
 ```
 
-- **状態記号を書かない。** `- [ ] [auto] …`・`- [x] …`・`- [!] …` のように書かれていたら形式エラー（`V2-CHECK-SYNTAX`。状態は `state/` に記録する）。
+- **状態記号を書かない。** `- [ ] [auto] …`・`- [x] …`・`- [!] …` のように書かれていたら形式エラー（`V2-CHECK-SYNTAX`。状態は `state/` に記録する）。判定の手順: `- [` で始まる行の、最初の `]` までの中身が、空・半角空白 1 つ・`x`・`X`・`!`・`-`・`~` のどれかなら状態記号とみなしてエラーにし、その後ろの `[…]` を検証区分として読み続ける（ほかの指摘も出せるように）。
 - **検証区分（mode）**
 
 | 書き方 | 意味 |
@@ -646,7 +650,7 @@ id: session-start
 
 - **操作と期待**
   - 区切りは `→`（U+2192。前後の空白は任意）か `->`（前後に半角空白が要る）。
-  - インラインコード（`` ` `` から次の `` ` `` まで）の中の矢印は区切りとして数えない。対になっていない `` ` `` は形式エラー（`V2-CHECK-SYNTAX`）。
+  - インラインコードの中の矢印は区切りとして数えない。インラインコードは、n 個の連続した `` ` `` から、次のちょうど n 個の連続した `` ` `` まで（CommonMark と同じ。二重にした ``` ``echo `a` `` ``` の中には `` ` `` を書ける）。閉じていない `` ` `` は形式エラー（`V2-CHECK-SYNTAX`）。
   - 区切りはコードの外にちょうど 1 つ。0 個や 2 個以上、または操作か期待が空なら形式エラー（`V2-CHECK-ARROW`）。
   - **操作**: 誰かが実際にする 1 つの操作（コマンドを打つ、ボタンを押す、画面を見る）。前提の準備も操作に含めてよい（「`sample-cli init demo` のあと `sample-cli list` を実行する」）。
   - **期待**: その結果として見えるもの（出力、画面、ファイル、終了コード）。
@@ -1112,6 +1116,7 @@ Kantoku の「検証待ち」は、`stale` のチェックと、`result.state` �
 | `V2-DETAIL-SECTION` | エラー | `## 概要` がない・空、`## ステップ` がない、見出しの順が違う・重複 |
 | `V2-DETAIL-REQ` | エラー | 要件の行の文法、要件がない `## 要件` |
 | `V2-DETAIL-STEP` | エラー | ステップの見出し・連番、チェックのないステップ、状態のメタデータ行、`reason:` |
+| `V2-DETAIL-OVERVIEW-CODE` | 警告 | `## 概要` にインラインコードがある（操作手順を書いていないかの目安） |
 | `V2-CHECK-SYNTAX` | エラー | チェック行の文法、状態記号、対になっていない `` ` `` |
 | `V2-CHECK-DUP-ID` | エラー | シナリオの中でチェック・要件の id が重複している |
 | `V2-CHECK-ARROW` | エラー | 操作と期待の区切りが 1 つでない、どちらかが空 |
@@ -1153,6 +1158,9 @@ Kantoku の「検証待ち」は、`stale` のチェックと、`result.state` �
 | `changed` | 説明・優先度・ペルソナ・`risk`・`after`・`tags` のどれかが変わった（変わった欄を並べる） |
 | `detailed` | 詳細ファイルができた |
 | `steps_changed` | チェックが増えた・消えた・定義ハッシュが変わった（id を並べる） |
+
+- 見送り・復活（`declined`・`revived`）のときは、同じ行の欄の変化を `changed` として別に出さない。
+- 変わったものが 1 つもなければ「変更なし」と出す（終了コード 0）。
 | `persona_added`・`persona_changed` | ペルソナのファイルが増えた・ハッシュが変わった |
 | `spike_added`・`spike_changed` | 先行調査のファイルが増えた・定義ハッシュが変わった |
 
@@ -1198,7 +1206,7 @@ v1 のプロジェクトでは、状態の記録は 6 章どおり本文に最�
 
 ### 22.3 v1 から v2 への移行
 
-人が明示的に実行したときだけ行います（`daihon migrate`。第 2 段以降で実装）。
+人が明示的に実行したときだけ行います（`daihon migrate`）。
 
 1. `<script_dir>/spec.md` を作る。`daihon: 2`、`project` はルートのディレクトリ名を kebab-case にしたもの、`## 目的` は `TODO(sakka): 目的を書く`。
 2. 仮のペルソナ `personas/owner.md`（`name: オーナー（移行時の仮ペルソナ）`、各見出しに `TODO(sakka)`）を作る。承認はしない。

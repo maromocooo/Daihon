@@ -73,6 +73,8 @@ pub fn diff(old: &Script, new: &Script) -> Vec<DiffEntry> {
             d.row = Some(row_text(n));
             d.reason = n.reason.clone();
             out.push(d);
+            // 見送り・復活のときは、行の欄の変化を別に出さない（移ったことが本題）。
+            continue;
         }
         let mut fields = Vec::new();
         let mut cmp = |name: &str, a: String, b: String| {

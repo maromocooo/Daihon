@@ -122,17 +122,47 @@ pub enum ArrowError {
     EmptySide,
 }
 
-/// コードの外にある区切り（`→`、または前後に空白のある `->`）の位置と長さ（バイト）。
-fn arrow_positions(text: &str) -> Result<Vec<(usize, usize)>, ArrowError> {
-    let mut seps = Vec::new();
-    let mut in_code = false;
-    let chars: Vec<(usize, char)> = text.char_indices().collect();
-    for (idx, &(pos, c)) in chars.iter().enumerate() {
-        if c == '`' {
-            in_code = !in_code;
+/// インラインコードの範囲（文字の位置）。n 個の連続した `` ` `` から、次のちょうど n 個の連続した `` ` `` まで。
+/// 閉じていないバッククォートがあれば `Err`。
+fn code_spans(chars: &[(usize, char)]) -> Result<Vec<(usize, usize)>, ArrowError> {
+    let run_len = |from: usize| chars[from..].iter().take_while(|c| c.1 == '`').count();
+    let mut spans = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i].1 != '`' {
+            i += 1;
             continue;
         }
-        if in_code {
+        let run = run_len(i);
+        let mut j = i + run;
+        let mut closed = None;
+        while j < chars.len() {
+            if chars[j].1 == '`' {
+                let r2 = run_len(j);
+                if r2 == run {
+                    closed = Some(j + r2);
+                    break;
+                }
+                j += r2;
+            } else {
+                j += 1;
+            }
+        }
+        let end = closed.ok_or(ArrowError::UnpairedBacktick)?;
+        spans.push((i, end));
+        i = end;
+    }
+    Ok(spans)
+}
+
+/// コードの外にある区切り（`→`、または前後に空白のある `->`）の位置と長さ（バイト）。
+fn arrow_positions(text: &str) -> Result<Vec<(usize, usize)>, ArrowError> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let spans = code_spans(&chars)?;
+    let in_code = |idx: usize| spans.iter().any(|(a, b)| idx >= *a && idx < *b);
+    let mut seps = Vec::new();
+    for (idx, &(pos, c)) in chars.iter().enumerate() {
+        if in_code(idx) {
             continue;
         }
         if c == '\u{2192}' {
@@ -145,9 +175,6 @@ fn arrow_positions(text: &str) -> Result<Vec<(usize, usize)>, ArrowError> {
         {
             seps.push((pos, 2));
         }
-    }
-    if in_code {
-        return Err(ArrowError::UnpairedBacktick);
     }
     Ok(seps)
 }
@@ -175,19 +202,28 @@ pub fn split_arrow_lenient(text: &str) -> (String, String) {
     }
 }
 
-/// インラインコード（`` ` `` から次の `` ` `` まで）を除いた本文。
+/// インラインコードを除いた本文（閉じていないバッククォートの後ろはそのまま残す）。
 pub fn strip_code_spans(text: &str) -> String {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let spans = match code_spans(&chars) {
+        Ok(s) => s,
+        Err(_) => return text.to_string(),
+    };
     let mut out = String::with_capacity(text.len());
-    let mut in_code = false;
-    for c in text.chars() {
-        if c == '`' {
-            in_code = !in_code;
-            out.push(' ');
-        } else if !in_code {
-            out.push(c);
-        }
+    let mut idx = 0;
+    for (a, b) in spans {
+        out.extend(chars[idx..a].iter().map(|c| c.1));
+        out.push(' ');
+        idx = b;
     }
+    out.extend(chars[idx..].iter().map(|c| c.1));
     out
+}
+
+/// インラインコードを含むか。
+pub fn has_code_span(text: &str) -> bool {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    code_spans(&chars).is_ok_and(|s| !s.is_empty())
 }
 
 /// RFC 3339（時差つき）か。
@@ -273,6 +309,12 @@ mod tests {
         assert_eq!(split_arrow("a → b → c"), Err(ArrowError::Count(2)));
         assert_eq!(split_arrow("→ b"), Err(ArrowError::EmptySide));
         assert_eq!(split_arrow("`a → b"), Err(ArrowError::UnpairedBacktick));
+        // 二重のバッククォートの中には `` ` `` と矢印を書ける。
+        assert_eq!(
+            split_arrow("``echo `a -> b` →`` を実行する → 出る").unwrap(),
+            ("``echo `a -> b` →`` を実行する".to_string(), "出る".to_string())
+        );
+        assert_eq!(strip_code_spans("x `a` y ``b`c`` z"), "x   y   z");
     }
 
     #[test]

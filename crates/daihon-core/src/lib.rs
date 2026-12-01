@@ -35,7 +35,7 @@ pub use derive::{
 };
 pub use diff::{DiffEntry, DiffKind, diff, render_diff};
 pub use issue::{Issue, RULES, Report, Rule, Severity};
-pub use project::{CoreError, CoreResult, Detected, Project, detect};
+pub use project::{CoreError, CoreResult, Detected, Project, detect, find_v2_dir};
 pub use record::{CheckRecord, SpikeResultInput};
 pub use script::{Check, Dependency, Detail, Mode, Persona, ScenarioEntry, Script, Spike, Version};
 pub use source::{FsSource, MemSource, ScriptSource};

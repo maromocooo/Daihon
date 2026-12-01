@@ -6,4 +6,5 @@ pub mod notify;
 pub mod register;
 pub mod runner;
 pub mod tui;
+pub mod v2cmd;
 pub mod watcher;

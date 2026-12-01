@@ -170,11 +170,15 @@ pub struct CheckView {
     pub id: String,
     pub mode: Mode,
     pub reasons: Vec<String>,
-    pub foundation: bool,
+    pub is_foundation: bool,
     pub text: String,
     pub status: CheckStatus,
-    /// 今の記録（古くなっていても出す）。
+    /// 今の記録（古くなっていても出す）。根拠（by・スクリプトのパス・終了コード・確率など）を含む。
     pub record: Option<Record>,
+    /// 土台確認の記録。
+    pub foundation: Option<Record>,
+    /// 以前の記録（古い順）。
+    pub history: Vec<Record>,
     /// 土台確認済みか（`[foundation]` のチェックだけ）。
     pub foundation_confirmed: Option<bool>,
 }
@@ -442,10 +446,12 @@ fn base_view(script: &Script, e: &ScenarioEntry) -> ScenarioView {
                 id: c.id.clone(),
                 mode: c.mode,
                 reasons: c.reasons.clone(),
-                foundation: c.foundation,
+                is_foundation: c.foundation,
                 text: c.text.clone(),
                 status,
                 record: record.cloned(),
+                foundation: entry.and_then(|x| x.foundation.clone()),
+                history: entry.map(|x| x.history.clone()).unwrap_or_default(),
                 foundation_confirmed,
             });
         }

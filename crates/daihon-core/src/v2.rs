@@ -710,6 +710,13 @@ pub(crate) fn parse_detail(text: &str, rel: &str, stem: &str, issues: &mut Vec<I
     let overview = find("概要").map(|s| s.text()).unwrap_or_default();
     if overview.is_empty() {
         issues.push(Issue::new("V2-DETAIL-SECTION", p, None, "`## 概要` がない、または空です"));
+    } else if crate::common::has_code_span(&overview) {
+        issues.push(Issue::new(
+            "V2-DETAIL-OVERVIEW-CODE",
+            p,
+            find("概要").map(|s| s.line),
+            "`## 概要` にインラインコードがあります（概要は Yakusha に渡すので、打つコマンドなどの操作手順は書かない）",
+        ));
     }
 
     let mut requirements = Vec::new();
