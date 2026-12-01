@@ -16,7 +16,7 @@ use daihon::model::{
     CheckState, Priority, ScenarioKind, ScenarioStatus, StepStatus, load_scenarios_from_dir,
     load_scenarios_tree, validate_path,
 };
-use daihon::tui::run_tui;
+use daihon::tui::{run_tui, run_tui_v2};
 use daihon::{moved, v1, v2cmd};
 
 #[derive(Debug, Parser)]
@@ -82,7 +82,7 @@ enum Commands {
         json: bool,
     },
 
-    /// 最小の TUI で台本と進み具合を見て、人が実機で確かめた結果を記録する（v1）
+    /// 最小の TUI で台本と進み具合を見て、人が実機で確かめた結果を記録する（v1・v2）
     Tui {
         /// シナリオディレクトリ（既定: 設定の scenarios_dir）
         #[arg(long)]
@@ -272,7 +272,7 @@ enum Commands {
         args: Vec<String>,
     },
 
-    /// agy / codex / claude 向けの Skill・Always-On ルール・ライフサイクルフックを導入する（段階7）
+    /// agy / codex / claude 向けのスキルと常時ルール（進み具合の見方と、台本に書き込まない決まり）を入れる
     InitIntegration {
         /// 導入先のコマンド（agy | codex | claude）
         target: IntegrationTarget,
@@ -285,8 +285,8 @@ enum Commands {
         #[arg(long)]
         no_rules: bool,
 
-        /// hooks.json / settings.json へのライフサイクルフック追記をスキップする
-        #[arg(long)]
+        /// （使われません。ライフサイクルのフックはもう入れません。互換のため受け付けるだけ）
+        #[arg(long, hide = true)]
         no_hooks: bool,
     },
 }
@@ -426,7 +426,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
 
         Commands::Tui { dir } => {
             if dir.is_none() && v2cmd::open_if_v2(&workdir).is_some() {
-                bail!("TUI は v2 の台本にまだ対応していません。`daihon status` を使ってください");
+                run_tui_v2(&workdir)?;
+                return Ok(ExitCode::SUCCESS);
             }
             let scenarios_dir = config.resolve_scenarios_dir(&workdir, dir.as_deref());
             run_tui(&scenarios_dir)?;
@@ -564,7 +565,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             target,
             project,
             no_rules,
-            no_hooks,
+            no_hooks: _,
         } => {
             let dest = project.unwrap_or(workdir);
             let files = install_integration_with_options(
@@ -572,7 +573,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 &dest,
                 InstallOptions {
                     include_rules: !no_rules,
-                    include_hooks: !no_hooks,
                 },
             )?;
             println!("{target} 連携ファイルを設置しました:");
@@ -746,12 +746,11 @@ fn cmd_status(scenarios_dir: &Path, state_dir: &Path, as_json: bool) -> Result<(
         let extra_note = if let Some(ref pid) = row.blocked_by_parent {
             format!("  [親待ち: {pid}]")
         } else {
-            let stop_note = match (row.stopped_step, &row.failed_check) {
+            match (row.stopped_step, &row.failed_check) {
                 (Some(step), Some(cid)) => format!("  [停止: Step {step} / {cid}]"),
                 (Some(step), None) => format!("  [停止: Step {step}]"),
                 _ => String::new(),
-            };
-            stop_note
+            }
         };
         println!(
             "{prefix}[{badge}] {} ({}/{}) {kind_tag}{} — {}{extra_note}",
@@ -788,38 +787,6 @@ fn ensure_gitignore_has_daihon(workdir: &Path) -> Result<bool> {
     updated.push_str(".daihon/\n");
     fs::write(&gitignore_path, updated)?;
     Ok(true)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tempfile::TempDir;
-
-    #[test]
-    fn ensure_gitignore_has_daihon_creates_appends_and_is_idempotent() {
-        let dir = TempDir::new().unwrap();
-        assert!(ensure_gitignore_has_daihon(dir.path()).unwrap());
-        assert_eq!(
-            fs::read_to_string(dir.path().join(".gitignore")).unwrap(),
-            ".daihon/\n"
-        );
-        // Second call is idempotent.
-        assert!(!ensure_gitignore_has_daihon(dir.path()).unwrap());
-
-        // Appending to existing file without trailing newline adds newline cleanly.
-        let dir2 = TempDir::new().unwrap();
-        fs::write(dir2.path().join(".gitignore"), "target/").unwrap();
-        assert!(ensure_gitignore_has_daihon(dir2.path()).unwrap());
-        assert_eq!(
-            fs::read_to_string(dir2.path().join(".gitignore")).unwrap(),
-            "target/\n.daihon/\n"
-        );
-
-        // The init config holds only where the script lives.
-        let toml = HarnessConfig::render_init_toml();
-        assert!(toml.contains("scenarios_dir = \"scenarios\""));
-        assert!(!toml.lines().any(|l| l.trim() == "[agents]"));
-    }
 }
 
 fn cmd_init_v2(
@@ -897,11 +864,7 @@ fn cmd_context_core(
 fn cmd_diff(workdir: &Path, since: &str, json: bool) -> Result<ExitCode> {
     let project = v2cmd::open_if_v2(workdir)
         .ok_or_else(|| anyhow::anyhow!("`daihon diff` は v2 の台本だけで使えます"))?;
-    let mem = v2cmd::git_source_at(workdir, since, &project.script.dir)?;
-    let old = match daihon_core::Project::load(&mem) {
-        Ok(p) if p.version() == daihon_core::Version::V2 => p,
-        _ => v2cmd::empty_script(&project.script.dir),
-    };
+    let old = daihon_core::Project::at_git_rev(workdir, since, &project.script.dir)?;
     let entries = daihon_core::diff(&old.script, &project.script);
     if json {
         println!("{}", serde_json::to_string_pretty(&entries)?);
@@ -953,4 +916,36 @@ fn core_v1_report(scenarios_dir: &Path) -> Option<daihon_core::StatusReport> {
     let cfg = daihon_core::CoreConfig { scenarios_dir: rel.clone(), ..daihon_core::CoreConfig::default() };
     let project = daihon_core::Project::load_v1(&src, &cfg, &rel);
     Some(daihon_core::status_report(&project.script))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn ensure_gitignore_has_daihon_creates_appends_and_is_idempotent() {
+        let dir = TempDir::new().unwrap();
+        assert!(ensure_gitignore_has_daihon(dir.path()).unwrap());
+        assert_eq!(
+            fs::read_to_string(dir.path().join(".gitignore")).unwrap(),
+            ".daihon/\n"
+        );
+        // Second call is idempotent.
+        assert!(!ensure_gitignore_has_daihon(dir.path()).unwrap());
+
+        // Appending to existing file without trailing newline adds newline cleanly.
+        let dir2 = TempDir::new().unwrap();
+        fs::write(dir2.path().join(".gitignore"), "target/").unwrap();
+        assert!(ensure_gitignore_has_daihon(dir2.path()).unwrap());
+        assert_eq!(
+            fs::read_to_string(dir2.path().join(".gitignore")).unwrap(),
+            "target/\n.daihon/\n"
+        );
+
+        // The init config holds only where the script lives.
+        let toml = HarnessConfig::render_init_toml();
+        assert!(toml.contains("scenarios_dir = \"scenarios\""));
+        assert!(!toml.lines().any(|l| l.trim() == "[agents]"));
+    }
 }

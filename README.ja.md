@@ -10,71 +10,88 @@
   <a href="README.md">English</a> | <strong>日本語</strong>
 </p>
 
-# Daihon（シナリオ駆動の開発ハーネス）
+# Daihon（シナリオ駆動開発の台本の形式）
 
-コーディングエージェントに開発を任せた際に「一番試したい使い方（シナリオ）」が後回しになったりズレたりする問題を防ぐための、**自然言語登録・別エージェント見張り・最小 TUI・ドリフト検知・開発ループ・スマホ通知（ntfy）・コマンド連携**ハーネスです。
+Daihon は、コーディングエージェントとの開発を進める台本（プロジェクトの仕様、想定されるシナリオ、要件、操作手順とチェック、ペルソナ）の**形式**と、**仕様・シナリオ・実装がどこまで進んだか**を管理するものです。
 
-> **シナリオの YAML / Markdown は手で書く必要はありません。**  
-> `daihon register "〜したい"` と自然言語で話すだけで、保存形式（Markdown + YAML front matter）へ自動変換され、既存シナリオとの重複チェックと優先度案が提示されます。
+Daihon がするのはそれだけです。Gekidan の中での分担は次のとおりです。
 
-## ドキュメント
-- **新規・既存プロジェクトへの組み込み手順と日常運用**: [docs/getting-started.md](docs/getting-started.md)
-- **シナリオ保存形式の仕様**: [docs/scenario-format.md](docs/scenario-format.md)
+| | 担当 | 台本に書き込める範囲 |
+| :--- | :--- | :--- |
+| **Daihon** | 形式と進み具合の管理（`validate`・`status`・`context`・`check`・`diff`・TUI） | — |
+| **Sakka** | ユーザーと対話しながら台本を書く（`sakka write`・`sakka add "…"`） | 中身（仕様・シナリオ・要件・手順・ペルソナ） |
+| **Kantoku** | 見張り・デーモン・修正ループ・通知（`kantoku watch`・`kantoku daemon`・`kantoku notify`） | 状態（チェックの結果）だけ |
+| 作業エージェント | 実装 | 書き込めない |
+
+人が実機で確かめた結果は、人が `daihon check`（または TUI）で記録します。
+形式の正確な仕様は [docs/scenario-format.md](docs/scenario-format.md)（v1・v2）です。台本を読み、形式チェックをし、状態を導出するクレート [`daihon-core`](crates/daihon-core/README.md) は Kantoku と Sakka も使います（形式を解釈するコードを 1 か所にするため）。
 
 ## インストール
+
 ```bash
 git clone git@github.com:maromocooo/Daihon.git
 cd Daihon
 cargo install --path .
 ```
 
-## 最小の導入手順（新規・既存プロジェクト共通）
+## 最小の手順（v2）
+
 ```bash
 cd /path/to/your-project
-daihon init                         # .daihon.toml と scenarios/ を作成
-echo '.daihon/' >> .gitignore
-daihon init-integration agy         # agy / codex / claude から選択して導入
-
-# 1. 大きな本筋シナリオ（台本）を自然言語で登録
-daihon register "MacBook Air でアプリを開いて Ubuntu 端末の Blender を開き編集作業が行える"
-
-# 1b. ト書き（Togaki）を追加（親 ID のコピペ不要！）
-#     TUI 上で親シナリオを選んで `t` キー（新規シナリオは `n` キー）
-daihon tui
-#     CLI でも親 ID を省略して番号選択で追加可能：
-daihon togaki "遅延が 50ms 以内に収まること"
-daihon togaki "Air のストレージにある素材を開いている Blender に引き渡せること"
-
-# 2. 開発役とは別のエージェントで裏検証
-daihon watch
-
-# 3. 最小 TUI で一覧・優先度・停止位置を確認
-daihon tui
-
-# 4. 止まったステップから「足りない機能を作る」タスク起票・修正ループ
-daihon fix --plan-only              # タスク起票のみ
-daihon fix                          # 承認を挟んで開発役 → 見張り役で再検証
+daihon init --v2                     # .daihon.toml と daihon/spec.md・daihon/scenarios.md の雛形
+daihon init-integration claude       # agy / codex も可。作業エージェント向けのスキルと常時ルール
+sakka write                          # Sakka と対話して台本を書く
+daihon validate                      # 形式チェック
+daihon status                        # 進み具合（1 シナリオ 1 行、チェックごとの根拠）
+daihon context                       # 次に着手するシナリオの手順とチェック（作業エージェント向け）
+kantoku watch --root .               # 見張りは Kantoku
+daihon check <シナリオ> <チェック> --pass --device "内蔵キーボード"   # 人が実機で確かめた結果
+daihon approve persona <id>          # ペルソナの承認（オーナーだけ）
+daihon diff --since HEAD~1           # シナリオ一覧の変化
+daihon tui                           # 進み具合を見て、[manual] のチェックを記録する
 ```
 
-## 主なコマンド一覧
+v1 の台本（`scenarios/*.md`）は移さなくてもそのまま使えます。`validate`・`status`・`context`・`check`（本文に書き戻す）・TUI は今までどおり読みます。v2 に移すときは `daihon migrate` で v2 の台本を作れます（v1 のファイルは消しません）。
+
+## コマンド
 
 | コマンド | 役割 |
 | :--- | :--- |
-| `daihon init [--developer claude --watcher codex]` | `.daihon.toml` と `scenarios/` を作成し、`.gitignore` へ `.daihon/` を自動追記 |
-| `daihon validate [path]` | 保存形式と状態整合性をチェック（段階 1） |
-| `daihon tui [--dir ...]` | 最小 TUI（ツリー表示・`[DRIFT]`/`[中断]` 警告・`0`〜`3` で優先度変更・`m`/`Space` で `[manual]` 通過切替・`t` でト書き追加・`n` で新規シナリオ追加） |
-| `daihon status [--json]` | 非対話で一覧・停止箇所・ドリフト状態を表示（段階 2） |
-| `daihon context` | 開発役エージェントへ渡す現在地・ドリフト要約を出力 |
-| `daihon register "<自然言語>"` | 自然言語から大きな E2E シナリオを生成・重複検出・優先度案提示（段階 3） |
-| `daihon togaki [親ID] "<自然言語>"` | 既存シナリオへト書き（`Togaki`）を追加（親 ID 省略時は番号ピッカーで選択） |
-| `daihon watch [--if-changed \| --background \| --interval 15m \| --stop \| --daemon-status]` | 開発役とは別エージェントで見張り実行・裏デーモン管理（段階 4） |
-| `daihon check <id> <check-id> --pass` | `[manual]` 項目などの手動チェック更新（段階 4） |
-| `daihon hook install` | git `post-commit` にバックグラウンド見張りを設置（段階 4） |
-| `daihon fix [--plan-only \| --auto-approve]` | 停止ステップからタスク起票→開発役→再見張り（段階 5） |
-| `daihon notify test [--dry-run]` | `ntfy` スマホ通知の疎通テスト（段階 6） |
-| `daihon init-integration <agy\|codex\|claude> [--no-rules \| --no-hooks]` | Skill・Always-On ルール・ライフサイクルフックを安全にマージ導入（段階 7） |
+| `daihon init [--v2 [--project <id>] [--title <名前>]]` | `.daihon.toml` と台本の置き場所（v1 は `scenarios/`、v2 は `daihon/`）を作り、`.gitignore` に `.daihon/` を足す |
+| `daihon validate [path] [--json]` | 形式と状態の整合性をチェックする（v1・v2） |
+| `daihon status [--json]` | シナリオ一覧と進み具合（v2: ペルソナ・シナリオ 1 行・根拠・先行調査・人の確認・未仕分けの発見） |
+| `daihon context [--scenario <id>] [--for worker\|yakusha] [--json]` | 次のシナリオについて、作業エージェント（または Yakusha）に渡すもの |
+| `daihon check <シナリオ> <チェック> --pass\|--fail\|--reset` | 人が確かめた結果を記録する（v2 は `state/` に `by: human`、v1 は本文に書き戻す）。`daihon check spike <id> --go\|--conditional <条件>\|--no-go` で先行調査の結果 |
+| `daihon approve persona <id>` | ペルソナを承認する（v2） |
+| `daihon diff [--since <ref>] [--json]` | git の 2 つの時点のシナリオ一覧を比べる（v2） |
+| `daihon spec` | 形式の仕様を出す |
+| `daihon migrate [--dry-run]` | v1 の台本から v2 の台本を作る（v1 のファイルは残す） |
+| `daihon tui` | 台本と進み具合を見て、`[manual]` のチェックを記録する（v1・v2） |
+| `daihon init-integration <agy\|codex\|claude> [--no-rules]` | 作業エージェント向けのスキルと常時ルールを入れる（ライフサイクルのフックは入れない） |
+
+## 移ったコマンド
+
+以前の Daihon は、登録・見張り・修正ループ・通知もしていました。これらは Sakka と Kantoku に移りました。古い名前は今も受け付け、代わりのコマンドを案内します。
+
+| 以前 | 今 |
+| :--- | :--- |
+| `daihon register "…"`・`daihon togaki …`・TUI の `t` / `n` | `sakka add "…"`・`sakka write` |
+| `daihon watch`（`--background`・`--interval`・`--stop`） | `kantoku watch --root .`（`--interval 15m`・`--stop`）・`kantoku daemon start` |
+| `daihon hook install`（git の post-commit） | `kantoku watch --root . --interval 15m` か Kantoku のデーモン |
+| `daihon fix` | `kantoku fix` |
+| `daihon notify test` | `kantoku notify --root . --test`・`kantoku manual --root . --notify` |
+| `daihon hook-event …`（エージェントのフック） | なし（何もせず終了コード 0） |
+
+人が打った場合は終了コード 2 です。以前の版が入れたフックの形（git の post-commit からの `daihon watch --background --if-changed`、エージェントの設定からの `daihon hook-event …`）は終了コード 0 なので、既存のプロジェクトのコミットやエージェントの起動は失敗しません。`.daihon.toml` に残っている古いキー（`[agents]`・`[watcher]`・`[drift]`・`[environment]`・`[loop_policy]`・`[notify]`）は読み飛ばします。
+
+## ドキュメント
+
+- **導入と日常の使い方**: [docs/getting-started.md](docs/getting-started.md)
+- **台本の形式の仕様**: [docs/scenario-format.md](docs/scenario-format.md)
+- **daihon-core（Kantoku・Sakka の実装者向け）**: [crates/daihon-core/README.md](crates/daihon-core/README.md)
 
 ## 開発・テスト
+
 ```bash
-cargo test && cargo clippy --all-targets -- -D warnings
+cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings
 ```

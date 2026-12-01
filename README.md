@@ -10,24 +10,21 @@
   <strong>English</strong> | <a href="README.ja.md">日本語</a>
 </p>
 
-# Daihon — Scenario-Driven Development Harness for Coding Agents
+# Daihon — the script format for scenario-driven development
 
-**Daihon** (台本, *"script"*) keeps autonomous coding agents aligned with the end-to-end user scenarios you actually want to dogfood—through **natural-language scenario registration, independent watcher verification, a minimal TUI, drift detection, smartphone notifications (`ntfy`), and CLI agent integrations (`agy` / `codex` / `claude`)**.
+**Daihon** (台本, *"script"*) is the format of the script that drives development with coding agents—the product spec, every scenario you expect, their requirements, step-by-step checks and personas—and the tool that tracks **how far the spec, the scenarios and the implementation have come**.
 
-> **You never need to hand-write YAML or Markdown.**  
-> Just describe what you want in natural language via `daihon register "..."`. Daihon converts it into a human-readable Markdown + YAML front matter scenario, checks for overlaps with existing scenarios, and suggests a priority (`P0`–`P3`).
+Daihon does only that. It is one part of the Gekidan ecosystem:
 
-## Why Daihon?
+| | Role | Writes to the script |
+| :--- | :--- | :--- |
+| **Daihon** | The format, and progress tracking (`validate`, `status`, `context`, `check`, `diff`, TUI) | — |
+| **Sakka** | Writes the script with you in a dialogue (`sakka write`, `sakka add "…"`) | contents (spec, scenarios, requirements, steps, personas) |
+| **Kantoku** | Watching, the daemon, fix loops, notices (`kantoku watch`, `kantoku daemon`, `kantoku notify`) | state (check results) |
+| coding agents | Implementation | nothing |
 
-When you delegate implementation to coding agents, they frequently drift toward small, isolated parts while postponing the core end-to-end workflow you want to dogfood first—and you often notice too late.
-
-Daihon closes the loop:
-
-1. **Always-On alignment**: Injects your `P0` scenarios and current progress into coding agent sessions (`AGENTS.md` / `CLAUDE.md` rules + `SessionStart` hooks).
-2. **Big E2E milestones + `Togaki` (ト書き) branches**: Start with an ambitious end-to-end milestone (e.g., *"Open app on MacBook Air and edit in Blender running on Ubuntu"*), then graft follow-up refinements or non-functional requirements onto it via `daihon togaki <parent-id> "..."` (e.g., *"Latency stays under 50ms"*, *"Transfer local Air assets into the open Blender session"*). Child `Togaki` wait automatically until the parent passes, keeping your parent scenario untouched and rendered as a clean tree in the TUI.
-3. **Independent watcher**: A **separate agent** (e.g., `codex` watching `claude`/`agy`) automatically tests each step in the background (`auto` checks via commands/SSH, while keeping `manual` GUI checks separate) and records exactly which step and check failed.
-4. **Drift detection & automatic handoff**: Flags `[DRIFT]` when code changes keep happening without advancing the stopped step, and keeps `.daihon/NEXT_TASK.md` up to date so agents self-correct before you have to intervene.
-5. **Signal-only phone notifications**: Sends a smartphone notification via [ntfy](https://ntfy.sh/) **only** when a scenario or `Togaki` passes all steps—never spamming you on individual parts or partial progress.
+People record what they verified on a real device with `daihon check` (or the TUI).
+The format itself is specified in [docs/scenario-format.md](docs/scenario-format.md) (v1 and v2; Japanese). The crate that reads, validates and derives it, [`daihon-core`](crates/daihon-core/README.md), is shared by Kantoku and Sakka so that nobody keeps a second parser.
 
 ## Install
 
@@ -39,70 +36,65 @@ cd Daihon
 cargo install --path .
 ```
 
-## Quick Start (New or Existing Repository)
+## Quick start (v2)
 
 ```bash
 cd /path/to/your-project
-daihon init                           # Creates .daihon.toml and scenarios/
-echo '.daihon/' >> .gitignore
-daihon init-integration agy           # Or: codex / claude (merges Skill, rules & hooks safely)
-
-# 1. Register a large E2E milestone scenario in natural language
-daihon register "Open the app on MacBook Air and edit in Blender running on Ubuntu"
-
-# 1b. Attach follow-up requirements / branches ("Togaki")—no need to copy parent IDs!
-#     In the TUI: select a scenario and press `t` (or `n` for a new scenario)
-daihon tui
-#     Or from CLI (interactive parent picker when parent ID is omitted):
-daihon togaki "Keep end-to-end latency under 50ms"
-daihon togaki "Transfer local assets from Air into the open Blender session"
-
-# 2. Verify with an independent watcher agent
-daihon watch
-
-# 3. Inspect priorities, step progress, and drift warnings in the minimal TUI
-daihon tui
-
-# 4. File a missing-feature task from the stopped step & run the approval-gated fix loop
-daihon fix --plan-only                # Generate task file only
-daihon fix                            # Approve -> developer implements -> watcher re-verifies
+daihon init --v2                     # .daihon.toml + daihon/spec.md + daihon/scenarios.md
+daihon init-integration claude       # or agy / codex: a skill and an always-on rule for coding agents
+sakka write                          # write the script with Sakka (a dialogue)
+daihon validate                      # format check
+daihon status                        # progress: one line per scenario, who passed each check
+daihon context                       # steps and checks of the next scenario, for a coding agent
+kantoku watch --root .               # watching is Kantoku's job
+daihon check <scenario> <check> --pass --device "built-in keyboard"   # what a person verified
+daihon approve persona <id>          # approve a persona (owner only)
+daihon diff --since HEAD~1           # what changed in the scenario list
+daihon tui                           # browse progress and record manual checks
 ```
 
-### Smartphone Notifications (`ntfy`)
+v1 scripts (`scenarios/*.md`) keep working without migration: `validate`, `status`, `context`, `check` (written back into the Markdown) and the TUI read them as before. `daihon migrate` creates a v2 script from them when you decide to move.
 
-Subscribe to a private topic in the iOS/Android [ntfy](https://ntfy.sh/) app and export it:
-
-```bash
-export DAIHON_NTFY_TOPIC="your-private-topic"
-daihon notify test
-```
-
-## Command Reference
+## Commands
 
 | Command | Description |
 | :--- | :--- |
-| `daihon init [--developer claude --watcher codex]` | Initialize `.daihon.toml`, `scenarios/`, and append `.daihon/` to `.gitignore` |
-| `daihon validate [path]` | Validate scenario Markdown/front matter format and status consistency |
-| `daihon tui [--dir ...]` | Open the minimal `ratatui` TUI (tree view, `[DRIFT]`/`[中断]` alerts, `0`–`3` priority, `m`/`Space` manual check toggle, `t` Togaki, `n` new scenario) |
-| `daihon status [--json]` | Print non-interactive scenario status summary and stopped steps |
-| `daihon context` | Output concise current-state / drift brief for coding agent sessions |
-| `daihon register "<text>"` | Turn natural language into a structured E2E scenario with overlap & priority proposals |
-| `daihon togaki [parent-id] "<text>"` | Attach a follow-up requirement or branch (`Togaki`); omits parent ID to pick interactively |
-| `daihon watch [--if-changed \| --background \| --interval 15m \| --stop \| --daemon-status]` | Run independent watcher verification or manage the background periodic daemon |
-| `daihon check <id> <check-id> --pass` | Mark `[manual]` (or any) check items as passed/failed/reset |
-| `daihon hook install` | Install a non-blocking git `post-commit` hook for background watching |
-| `daihon fix [--plan-only \| --auto-approve]` | Generate a missing-feature task from the stopped step and run the dev → re-watch loop |
-| `daihon notify test [--dry-run]` | Send a test notification via `ntfy` (or record locally with `--dry-run`) |
-| `daihon init-integration <agy\|codex\|claude> [--no-rules \| --no-hooks]` | Safely install/merge Skills, Always-On rules, and lifecycle hooks |
+| `daihon init [--v2 [--project <id>] [--title <name>]]` | Create `.daihon.toml` and the script directory (v1 `scenarios/`, or v2 `daihon/`), add `.daihon/` to `.gitignore` |
+| `daihon validate [path] [--json]` | Check the format and state consistency (v1 and v2) |
+| `daihon status [--json]` | Scenario list and progress (v2: personas, one line per scenario, evidence, spikes, human checks, untriaged findings) |
+| `daihon context [--scenario <id>] [--for worker\|yakusha] [--json]` | What a coding agent (or Yakusha) needs for the next scenario |
+| `daihon check <scenario> <check> --pass\|--fail\|--reset` | Record a check verified by a person (v2: `by: human` in `state/`; v1: written back into the Markdown). `daihon check spike <id> --go\|--conditional <c>\|--no-go` records a spike result |
+| `daihon approve persona <id>` | Approve a persona (v2) |
+| `daihon diff [--since <ref>] [--json]` | Compare the scenario list at two points in git (v2) |
+| `daihon spec` | Print the format specification |
+| `daihon migrate [--dry-run]` | Create a v2 script from a v1 one (v1 files are kept) |
+| `daihon tui` | Browse the script and progress; record `[manual]` checks (v1 and v2) |
+| `daihon init-integration <agy\|codex\|claude> [--no-rules]` | Install the skill and always-on rule for coding agents (no lifecycle hooks) |
+
+## Commands that moved
+
+Older versions of Daihon also registered scenarios, watched, ran fix loops and sent notifications. Those moved; the old names still run and print the replacement:
+
+| Old | New |
+| :--- | :--- |
+| `daihon register "…"`, `daihon togaki …`, TUI `t` / `n` | `sakka add "…"`, `sakka write` |
+| `daihon watch`, `--background`, `--interval`, `--stop` | `kantoku watch --root .` (`--interval 15m`, `--stop`), `kantoku daemon start` |
+| `daihon hook install` (git post-commit) | `kantoku watch --root . --interval 15m` or the Kantoku daemon |
+| `daihon fix` | `kantoku fix` |
+| `daihon notify test` | `kantoku notify --root . --test`, `kantoku manual --root . --notify` |
+| `daihon hook-event …` (agent hooks) | nothing: it does nothing and exits with 0 |
+
+Typed by a person they exit with 2. The forms used by hooks that older versions installed (`daihon watch --background --if-changed` from git `post-commit`, `daihon hook-event …` from agent settings) exit with 0, so existing projects never fail a commit or an agent session. Old keys in `.daihon.toml` (`[agents]`, `[watcher]`, `[drift]`, `[environment]`, `[loop_policy]`, `[notify]`) are ignored.
 
 ## Documentation
 
 - **Japanese README**: [README.ja.md](README.ja.md)
-- **Getting Started & Daily Workflow (JA)**: [docs/getting-started.md](docs/getting-started.md)
-- **Scenario File Format Specification (JA)**: [docs/scenario-format.md](docs/scenario-format.md)
+- **Getting started (JA)**: [docs/getting-started.md](docs/getting-started.md)
+- **Script format specification (JA)**: [docs/scenario-format.md](docs/scenario-format.md)
+- **daihon-core for implementers (JA)**: [crates/daihon-core/README.md](crates/daihon-core/README.md)
 
-## Development & Tests
+## Development & tests
 
 ```bash
-cargo test && cargo clippy --all-targets -- -D warnings
+cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings
 ```

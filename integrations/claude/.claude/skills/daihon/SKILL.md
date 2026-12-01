@@ -1,19 +1,21 @@
 ---
 name: daihon
 description: >-
-  シナリオ駆動の開発ハーネス（scenario CLI）を Claude Code から呼び出し、
-  シナリオの登録・見張り実行・状況確認・足りない機能のタスク起票を行う。
+  台本（仕様・シナリオ・チェック）の進み具合を daihon CLI で確かめ、
+  次に着手するシナリオの手順とチェックを受け取る。台本には書き込まない。
 ---
 
 # Daihon Workflow (`claude`)
 
-Claude Code 内から `daihon` CLI を呼び出して、シナリオ駆動で開発を進めます。
+Daihon は台本の形式と、仕様・シナリオ・実装の進み具合を管理します。作業エージェントは読むだけです。
 
-## 主な操作
-- 状況確認: `daihon status`（詳細確認はユーザーへ `daihon tui` を案内）
+## 使うコマンド
+- 進み具合: `daihon status`（機械で読むなら `daihon status --json`。人が見るときは `daihon tui` を案内する）
+- 次に着手するシナリオの手順とチェック: `daihon context`（`--scenario <id>` で指定）
 - 形式チェック: `daihon validate`
-- 自然言語でシナリオ登録: `daihon register "<自然言語>"`（重複と優先度案を必ずユーザーに共有）
-- 親シナリオへ枝葉（ト書き）を追加: `daihon togaki <parent-id> "<追加条件・派生機能>"`
-- 別エージェントによる見張り実行: `daihon watch`（既定では `codex` など Claude 以外のエージェントが検証）
-- 止まったステップから足りない機能のタスク起票・修正: `daihon fix --plan-only` または `daihon fix`
-- コミット時の自動見張りフック設置: `daihon hook install`
+- 前の時点からの台本の変化（v2）: `daihon diff --since <ref>`
+
+## ほかの道具に任せること
+- 台本を書く・直す（シナリオの追加、要件・手順の変更）: Sakka（`sakka write` / `sakka add "…"`）。ユーザーに頼む。
+- 見張り・修正ループ・通知: Kantoku（`kantoku watch --root .` / `kantoku daemon` / `kantoku notify`）。
+- 人が実機で確かめた結果の記録: 人が `daihon check <scenario-id> <check-id> --pass|--fail` を使う。エージェントは代わりに付けない。

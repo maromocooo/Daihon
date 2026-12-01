@@ -391,3 +391,57 @@ status: ready_for_manual
     assert!(saved.contains("- [x] [manual] s1-c2:"));
     assert!(!state_dir.join("notifications.jsonl").exists());
 }
+
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let dest = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &dest);
+        } else {
+            fs::copy(entry.path(), dest).unwrap();
+        }
+    }
+}
+
+#[test]
+fn tui_v2_shows_progress_and_records_manual_checks_as_human() {
+    use daihon::tui::app::FocusPane;
+    use daihon::tui::v2::{V2App, render as render_v2};
+    use daihon_core::state::RecordState;
+
+    let tmp = TempDir::new().unwrap();
+    copy_dir(Path::new("examples/v2"), tmp.path());
+    let mut app = V2App::open(tmp.path()).unwrap();
+
+    let mut terminal = Terminal::new(TestBackend::new(160, 40)).unwrap();
+    terminal.draw(|f| render_v2(f, &app)).unwrap();
+    let screen = buffer_to_string(&terminal);
+    for expected in ["作業中", "止まっている", "人の確認待ち", "詳細なし", "見送り", "session-start", "[待ち]"] {
+        assert!(screen.contains(expected), "{expected}:\n{screen}");
+    }
+
+    // done-notify: Tab jumps to the first [manual] check that has not passed.
+    app.selected = app.report.scenarios.iter().position(|s| s.id == "done-notify").unwrap();
+    app.toggle_focus();
+    assert_eq!(app.focus, FocusPane::Detail);
+    let check = app.selected_check().unwrap();
+    assert_eq!(check.mode, daihon_core::Mode::Manual);
+    let check_id = check.id.clone();
+    terminal.draw(|f| render_v2(f, &app)).unwrap();
+    let screen = buffer_to_string(&terminal);
+    assert!(screen.contains("▸ [ ] [manual:") && screen.contains(&check_id), "{screen}");
+
+    app.toggle_selected_passed();
+    let state = fs::read_to_string(tmp.path().join("daihon/state/scenarios/done-notify.json")).unwrap();
+    assert!(state.contains("\"by\": \"human\""), "{state}");
+    assert!(app.status_message.as_deref().unwrap_or("").contains("記録しました"), "{:?}", app.status_message);
+
+    // [auto] checks are not recorded from the TUI.
+    app.selected_check = app.checks().iter().position(|c| c.mode == daihon_core::Mode::Auto).unwrap();
+    let before = fs::read_to_string(tmp.path().join("daihon/state/scenarios/done-notify.json")).unwrap();
+    app.record_selected(RecordState::Failed);
+    assert!(app.status_message.as_deref().unwrap_or("").contains("Kantoku"));
+    assert_eq!(before, fs::read_to_string(tmp.path().join("daihon/state/scenarios/done-notify.json")).unwrap());
+}

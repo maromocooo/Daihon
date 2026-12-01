@@ -1,5 +1,6 @@
 pub mod app;
 pub mod render;
+pub mod v2;
 
 use std::io;
 use std::path::Path;
@@ -16,6 +17,8 @@ use ratatui::backend::CrosstermBackend;
 
 use crate::model::{CheckState, Priority};
 use crate::tui::app::{App, FocusPane};
+use crate::tui::v2::V2App;
+use daihon_core::state::RecordState;
 
 struct TerminalGuard;
 
@@ -80,5 +83,50 @@ pub fn run_tui(scenarios_dir: &Path) -> Result<()> {
         }
     }
 
+    Ok(())
+}
+
+/// Launches the TUI for a v2 script rooted at `root`: the scenario list and progress, the checks
+/// with who passed them, and recording `[manual]` checks verified by a person (`by: human`).
+pub fn run_tui_v2(root: &Path) -> Result<()> {
+    let mut app = V2App::open(root)?;
+
+    enable_raw_mode()?;
+    let mut stdout = io::stdout();
+    execute!(stdout, EnterAlternateScreen)?;
+    let _guard = TerminalGuard;
+    let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
+
+    loop {
+        terminal.draw(|frame| v2::render(frame, &app))?;
+        if event::poll(Duration::from_millis(100))?
+            && let Event::Key(key) = event::read()?
+        {
+            if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+                break;
+            }
+            let detail = app.focus == FocusPane::Detail;
+            match key.code {
+                KeyCode::Char('q') | KeyCode::Esc => break,
+                KeyCode::Down | KeyCode::Char('j') => app.next(),
+                KeyCode::Up | KeyCode::Char('k') => app.previous(),
+                KeyCode::Tab => app.toggle_focus(),
+                KeyCode::Char('r') => {
+                    app.reload();
+                    app.status_message = Some("再読込しました".into());
+                }
+                KeyCode::Char(' ') | KeyCode::Char('x') if detail => app.toggle_selected_passed(),
+                KeyCode::Char('!') if detail => app.record_selected(RecordState::Failed),
+                KeyCode::Char('u') if detail => app.record_selected(RecordState::Pending),
+                KeyCode::PageDown | KeyCode::Char('J') if detail => {
+                    app.detail_scroll = app.detail_scroll.saturating_add(3);
+                }
+                KeyCode::PageUp | KeyCode::Char('K') if detail => {
+                    app.detail_scroll = app.detail_scroll.saturating_sub(3);
+                }
+                _ => {}
+            }
+        }
+    }
     Ok(())
 }

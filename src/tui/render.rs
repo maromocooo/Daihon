@@ -45,7 +45,7 @@ fn render_scenario_list(frame: &mut Frame, app: &App, area: Rect) {
 
     if app.entries.is_empty() {
         let empty =
-            Paragraph::new("シナリオがありません。\n`daihon register` または `n` キーで登録してください。")
+            Paragraph::new("シナリオがありません。\n台本を書くのは Sakka です（`sakka write` / `sakka add \"…\"`）。")
                 .block(block)
                 .wrap(Wrap { trim: true });
         frame.render_widget(empty, area);

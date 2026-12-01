@@ -1,45 +1,21 @@
 ---
 name: daihon
 description: >-
-  シナリオ駆動の開発ハーネス（scenario CLI）を使って、自然言語からのシナリオ登録、
-  別エージェントによる裏検証（見張り）、進捗状況の確認、足りない機能のタスク起票と修正ループを実行する。
+  台本（仕様・シナリオ・チェック）の進み具合を daihon CLI で確かめ、
+  次に着手するシナリオの手順とチェックを受け取る。台本には書き込まない。
 ---
 
 # Daihon Workflow (`agy`)
 
-対象プロジェクトでユーザーが本当に試したい使い方（シナリオ）が後回しにならないよう、`daihon` CLI を通じて登録・見張り・確認を行います。
+Daihon は台本の形式と、仕様・シナリオ・実装の進み具合を管理します。作業エージェントは読むだけです。
 
-## 利用するコマンド
+## 使うコマンド
+- 進み具合: `daihon status`（機械で読むなら `daihon status --json`。人が見るときは `daihon tui` を案内する）
+- 次に着手するシナリオの手順とチェック: `daihon context`（`--scenario <id>` で指定）
+- 形式チェック: `daihon validate`
+- 前の時点からの台本の変化（v2）: `daihon diff --since <ref>`
 
-1. **現在の状況を見る（非対話）**
-   ```bash
-   daihon status
-   daihon status --json
-   ```
-   TUI を人が開くときは `daihon tui` を案内します。
-
-2. **自然言語から新しいシナリオ（台本）／ト書き（Togaki）を登録する**
-   大きな E2E 体験（台本）は `register`、親シナリオにぶら下げる枝葉の条件・非機能要件・派生機能は `togaki` を使います。
-   ```bash
-   daihon register "<ユーザーの自然な説明>"
-   daihon togaki <parent-id> "<枝葉の条件や派生ユースケース>"
-   ```
-   ※ 自動確定（`--yes`）はユーザーが明示したときのみ使い、通常は重複・優先度案をユーザーに見せて確認します。
-
-3. **見張り役（別エージェント）で自動検証する**
-   ```bash
-   daihon watch
-   daihon watch --scenario <scenario-id>
-   ```
-   見張り役は `.daihon.toml` で開発役と別のエージェント（例: `codex`）が指定されています。
-
-4. **止まったステップから足りない機能を作るループを回す**
-   ```bash
-   daihon fix --plan-only       # タスク起票のみ
-   daihon fix                   # 承認を挟んで開発役→再見張り
-   ```
-
-5. **形式チェック**
-   ```bash
-   daihon validate
-   ```
+## ほかの道具に任せること
+- 台本を書く・直す（シナリオの追加、要件・手順の変更）: Sakka（`sakka write` / `sakka add "…"`）。ユーザーに頼む。
+- 見張り・修正ループ・通知: Kantoku（`kantoku watch --root .` / `kantoku daemon` / `kantoku notify`）。
+- 人が実機で確かめた結果の記録: 人が `daihon check <scenario-id> <check-id> --pass|--fail` を使う。エージェントは代わりに付けない。

@@ -1,164 +1,122 @@
-# 導入・運用ガイド（新規プロジェクト／既存プロジェクト）
+# 導入・運用ガイド
 
-## よくある疑問：YAML や Markdown は手で書く必要がありますか？
+Daihon は台本の形式と、仕様・シナリオ・実装の進み具合を管理します。台本を書くのは Sakka、見張り・修正ループ・通知は Kantoku です。このガイドは、その 3 つを組み合わせて使う手順を Daihon の側から説明します。
 
-**いいえ、手で書く必要はありません。**
+| やりたいこと | 使うもの |
+| :--- | :--- |
+| 台本を書く・直す | Sakka（`sakka write`・`sakka add "…"`） |
+| 形式を確かめる・進み具合を見る | Daihon（`daihon validate`・`daihon status`・`daihon tui`） |
+| 作業エージェントに次のシナリオを渡す | Daihon（`daihon context`） |
+| 自動のチェックを走らせる・見張る・知らせる | Kantoku（`kantoku watch`・`kantoku daemon`・`kantoku notify`） |
+| 人が実機で確かめた結果を記録する | Daihon（`daihon check`・`daihon tui`） |
 
-普段は `daihon register "〜したい"` と自然言語で話しかけるだけで、登録エージェントが以下を自動生成します。
+## よくある疑問：台本は手で書く必要がありますか？
 
-1. 人間が読める自然言語の概要（`## 概要`）
-2. 検証可能なステップと OK 条件チェック項目（`auto` / `manual` 分類つき）
-3. 既存シナリオとの重なり箇所と、優先度案（`P0`〜`P3`）
-
-保存形式が素の Markdown + YAML front matter なのは、**人が読んだり Git で差分レビューしたり微調整したりしやすくするため**です。最初から手で書く必要はなく、エージェントが作ったものを確認・承認して足していけます。
+**いいえ。** 台本は量が多いので、Sakka が対話しながら書きます。オーナーが目を通すのは「ペルソナ定義＋シナリオ 1 行」までで、Sakka は毎回「今回足した・変えたシナリオ」を短く見せます（`sakka summary`、`daihon diff` でも見られます）。
+台本が素の Markdown なのは、人が読んだり Git で差分を見たりしやすくするためです。
 
 ---
 
 ## 初回セットアップ（マシン全体で 1 回だけ）
 
-### 1. `daihon` コマンドをインストール
-このリポジトリのルートで実行すると、`~/.cargo/bin/daihon` が入ります。
-
 ```bash
-cargo install --path .
+cargo install --path .     # このリポジトリのルートで。~/.cargo/bin/daihon が入る
 daihon --version
 ```
 
-### 2. スマホ通知（ntfy）の設定（任意）
-1. iOS / Android に [ntfy](https://ntfy.sh/) アプリを入れ、自分だけのトピック名（推測されにくい名前を推奨）を購読する。
-2. `~/.zshrc` に環境変数を追加しておく：
-   ```bash
-   export DAIHON_NTFY_TOPIC="your-private-topic"
-   ```
-3. 疎通テスト：
-   ```bash
-   daihon notify test
-   ```
-   ※ 本番の運用中は**あるシナリオが全ステップ通過した瞬間（または `manual` 項目を含むシナリオで全 `auto` 項目が通った瞬間）だけ**通知が届きます。途中のステップや失敗時は通知されません。
+Sakka と Kantoku もそれぞれのリポジトリの手順で入れます。
 
 ---
 
-## ケース A：新規プロジェクトに最初から組み込む
+## ケース A：新しいプロジェクトで v2 の台本から始める
 
-次に作るプロダクトで最初からシナリオ駆動で進めたいときの手順です。
+### 1. 雛形を作る
 
-### 1. プロジェクトを初期化してハーネスを入れる
 ```bash
 cd /path/to/your-new-project
 git init
-daihon init
+daihon init --v2
 ```
-これで以下が作成されます：
-- `.daihon.toml`（使うエージェントや通知の設定）
-- `scenarios/`（シナリオ Markdown の保存先）
 
-`.gitignore` にハーネスの実行ログ類を追加します（`scenarios/*.md` は Git 管理します）：
+できるもの:
+- `.daihon.toml`（`script_dir = "daihon"` など、台本の置き場所だけ）
+- `daihon/spec.md`・`daihon/scenarios.md`（雛形）
+- `.gitignore` に `.daihon/`
+
+### 2. 作業エージェントに決まりを入れる
+
 ```bash
-echo '.daihon/' >> .gitignore
+daihon init-integration claude   # .claude/skills/daihon/ + /daihon-status + CLAUDE.md の常時ルール
+daihon init-integration agy      # .agents/skills/daihon/ + AGENTS.md の常時ルール
+daihon init-integration codex    # 同上
 ```
 
-### 2. 普段使うエージェントの連携（Skill・Always-On ルール・フック）を入れる
-使いたいツールを選んで実行します（既存の `AGENTS.md` / `CLAUDE.md` / `hooks.json` / `settings.json` は壊さず安全にマージします）：
+既存の `AGENTS.md`・`CLAUDE.md` は壊さず、`<!-- daihon:start -->` から `<!-- daihon:end -->` の間だけを書きます（`--no-rules` で省けます）。
+常時ルールの中身は「着手前に `daihon status` と `daihon context` で現在地を確かめる」「単体パーツより最優先シナリオを通す」「台本には書き込まない（直したいときはユーザーに伝えて Sakka で）」「見張りは Kantoku」です。
+エージェントのライフサイクルのフック（`SessionStart`・`Stop`）は入れません。
+
+### 3. 台本を書く
+
 ```bash
-daihon init-integration agy     # SKILL.md + AGENTS.md ルール + .agents/hooks.json (SessionStart/Stop)
-daihon init-integration codex   # SKILL.md + AGENTS.md ルール
-daihon init-integration claude  # SKILL.md + /daihon-* + CLAUDE.md ルール + .claude/settings.json
-```
-※ ルールやフックを個別に省きたい場合は `--no-rules` / `--no-hooks` を指定できます。
-これにより、**開発セッション開始時に P0 シナリオの現在地とドリフト警告が自動注入**され、**ターン終了時（Stop フック）にコード変更があれば裏で見張り役が自動起動**します。
-
-### 3. 一番最初にドッグフーディングしたい大きな本筋（台本）を登録し、後からト書き（`Togaki`）を生やす
-```bash
-# まず大きな E2E マイルストーン（本筋）を自然言語で登録
-daihon register "MacBook Air でアプリを開いて Ubuntu 端末の Blender を開き編集作業が行える"
-
-# TUI を開いて親シナリオ上で `t` キーを押すだけでト書き追加（`n` キーで新規シナリオ、`0`〜`3` キーで優先度 P0〜P3 を即時変更）
-daihon tui
-
-# CLI から追加するときも親 ID のコピペは不要（省略すると番号で親を選べます）
-daihon togaki "遅延が 50ms 以内に収まること"
-daihon togaki "Air のストレージにある素材を開いている Blender に引き渡せること"
-```
-- 親シナリオが未通過の間、子ト書きは **`[親待]`** として自動スキップされ、開発役・見張り役ともに本筋の開通に集中します。
-- 親シナリオが通過した直後から、ぶら下がっているト書きが自動的に見張り・開発ループの対象になり、ト書きが全通したタイミングでも `ntfy` 通知が届きます。
-- 登録に別のエージェントを使いたい場合は `--agent codex` / `--agent claude` / `--agent agy` でも切り替えられます。
-
-### 4. （任意）裏の定期見張りデーモン／git フックを有効にする
-```bash
-# git コミット時に裏で見張り実行
-daihon hook install
-
-# コミットしない長時間作業中も裏で定期チェック（コード変化がないときは自動スキップ）
-daihon watch --interval 15m --background
-daihon watch --daemon-status   # 稼働確認
-daihon watch --stop            # 停止
+sakka write                  # 対話で、仕様・ペルソナ・シナリオ一覧・着手が近いシナリオの手順を書く
+daihon validate              # 形式チェック（エラー 0 になるまで Sakka に直してもらう）
+daihon approve persona <id>  # ペルソナに目を通したら承認する
 ```
 
-### 5. 日常の開発サイクル（ドリフト防止ループ）
-1. 開発役エージェント（`agy` / `claude` / `codex`）を起動すると、Always-On ルールと `SessionStart` フックが P0 シナリオの現在地と `.daihon/NEXT_TASK.md` を自動で共有する。
-2. 開発役が実装を進めると、ターン終了フック・コミットフック・定期デーモンのいずれかが裏で別エージェント（既定: `codex`）の見張り役を走らせる。
-3. 同じステップで 3 回連続停止（またはコード変更があるのに 2 回連続前進なし）すると、TUI・`daihon status`・`.daihon/NEXT_TASK.md` に **`[DRIFT]` 警告** が自動出力され、開発役へ軌道修正を促す。
-4. 止まったステップから不足機能を作らせたいときは `daihon fix`（タスク起票 → 承認 → 開発役 → 見張り役で再検証）。
-5. 全ステップ通った瞬間だけスマホへ `ntfy` 通知が届くので、そこで初めてドッグフーディングする！
+### 4. 日常の開発サイクル
+
+1. 作業エージェントは `daihon status` で現在地を、`daihon context` で次のシナリオの手順とチェックを受け取って実装する。
+2. Kantoku が見張る（`kantoku watch --root .`。定期的に見張るなら `--interval 15m`、常駐させるなら `kantoku daemon start`）。チェックの印は Kantoku が `daihon/state/` に付ける。
+3. `daihon status`（または `daihon tui`）で、どのシナリオがどこまで通ったか、止まっているもの、人の確認待ち、何かを待っているものを見る。
+4. 人の確認が要る項目（`[manual]`）を実機で確かめたら記録する:
+   ```bash
+   daihon check <scenario-id> <check-id> --pass --device "内蔵キーボード"
+   daihon check <scenario-id> <check-id> --fail --reason "音が鳴らない" --gap <仮想で通ったチェック>
+   daihon check spike <spike-id> --go --reason "手元で動いた"
+   ```
+   TUI（`daihon tui`）では、詳細側で `Space`/`x`（通過の切り替え）・`!`（失敗）・`u`（未検証に戻す）でも記録できます（`[manual]` のチェックだけ。記録は `by: human`）。
+5. シナリオを足したい・直したいときは Sakka（`sakka add "…"` か `sakka write`）。
 
 ---
 
-## ケース B：既存プロジェクトに途中から組み込む
+## ケース B：v1 の台本（`scenarios/*.md`）で回しているプロジェクト
 
-すでに進んでいるリポジトリへ安全に追加する手順です。既存ソースコードには一切手を入れません。
+v1 の台本は移さなくてもそのまま使えます。
 
 ```bash
-cd /path/to/existing-project
-daihon init
-echo '.daihon/' >> .gitignore
-daihon init-integration agy   # 必要に応じて codex / claude も
+daihon validate                                  # v1 の規則で検証（v2 の規則は当てはめない）
+daihon status                                    # 本文の印のとおりに一覧を出す
+daihon context                                   # 作業エージェント向けの短い現在地
+daihon check <scenario-id> <check-id> --pass     # 本文の [ ] を [x] に書き戻す（state/ は作らない）
+daihon tui                                       # 一覧・ツリー・優先度の変更・[manual] の記録
 ```
 
-1. **まず 1 本だけ登録する**: 「今一番壊れてほしくない／優先したい使い方」を自然言語で `daihon register "..."` に話す。
-2. **現在地を測る**: `daihon watch --dry-run-notify` を 1 回流し、`daihon tui` で「どのステップのどの項目で止まっているか」を可視化する。
-3. **足りない機能を埋める**: `daihon fix --plan-only` で起票されたタスクファイルを確認し、納得できたら `daihon fix` で開発役へ渡す。
-4. **シナリオを足し続ける**: 新しい使い方が思いつくたびに `daihon register "..."` を呼ぶだけ。既存シナリオファイルは一切書き換わらず、重複箇所と優先度案が自動で提示されます。
+v2 に移すときは:
+
+```bash
+daihon migrate --dry-run     # 作るファイルと注意だけを見る
+daihon migrate               # v2 の台本を作る（v1 のファイルは消さない）
+daihon validate              # 確かめ、TODO(sakka) を Sakka に直してもらう
+```
+
+### 以前の daihon から上げるとき
+
+以前の daihon が入れたものは、そのままでも失敗しません。
+
+- git の `post-commit` にある `daihon watch --background --if-changed` は、案内を出して終了コード 0 で終わります（見張りはしません）。見張りを続けるなら Kantoku（`kantoku watch --root . --interval 15m` かデーモン）に切り替え、`post-commit` の `# >>> daihon post-commit >>>` から `# <<< daihon post-commit <<<` までの行は消して構いません。
+- `.claude/settings.json`・`.agents/hooks.json` の `daihon hook-event …` は、何もせず終了コード 0 で終わります。不要なら消して構いません。
+- `.claude/commands/daihon-register.md` などの古いスラッシュコマンドは、代わりのコマンドを案内するだけになります。`daihon init-integration claude` を入れ直すと新しいスキルと `/daihon-status` が入ります（古いファイルは消さないので、不要なら手で消します）。
+- `.daihon.toml` の `[agents]`・`[watcher]`・`[drift]`・`[environment]`・`[loop_policy]`・`[notify]` は読み飛ばします。見張り役のエージェントやサンドボックス、複数マシンの設定、通知は Kantoku の設定に移してください。
+- `daihon register`・`togaki`・`watch`・`fix`・`notify`・`hook` を人が打つと、代わりのコマンドを 1〜2 行で出して終了コード 2 で終わります。
 
 ---
 
-## `.daihon.toml` のよく使うカスタマイズ
+## `.daihon.toml`
 
-### エージェントの役割分担を変える
-```toml
-[agents]
-register = "codex"   # 登録に使うエージェント（agy | codex | claude）
-developer = "claude" # 開発役
-watcher = "codex"    # 見張り役（既定では developer と別エージェントを強制）
-```
-
-### 複数マシン（Mac Studio・Ubuntu 等）へ SSH して自動検証する
-`codex` の既定サンドボックス（`workspace-write`）はネットワーク通信を遮断するため、SSH を含む `[auto]` チェックを検証するプロジェクトでは以下を設定します。`[environment]` の内容は見張り役のプロンプトと環境変数へ自動で渡されます。
+Daihon が読むのは台本の置き場所だけです。
 
 ```toml
-[watcher]
-timeout_secs = 300
-sandbox = "danger-full-access"
-
-[environment]
-hosts = ["mac-studio", "ubuntu-4090"]
-setup_commands = ["herdr --version"]
-notes = """
-- MacBook Air がローカル環境
-- Mac Studio へは `ssh mac-studio`、Ubuntu (RTX 4090) へは `ssh ubuntu-4090` で接続可能
-"""
-
-[environment.vars]
-# HERDR_PROFILE = "dogfood"
-```
-
-GUI の描画や操作感など自動化しづらい項目は `[manual]` として登録され、見張り役はスキップします。実機で確認できたら以下でチェックを付けられます：
-```bash
-daihon check <scenario-id> <check-id> --pass
-```
-
-### 承認を挟まず開発ループを自動で回す
-```toml
-[loop_policy]
-auto_start_dev = true
-max_retries = 2
+script_dir = "daihon"       # v2 の台本ディレクトリ
+scenarios_dir = "scenarios" # v1 の台本ディレクトリ
+state_dir = ".daihon"       # v1 の作業ファイルの置き場所（.gitignore に入れる）
 ```

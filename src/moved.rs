@@ -24,7 +24,7 @@ pub fn guidance(command: &str, args: &[String]) -> Option<(String, bool)> {
             "`daihon togaki` は Sakka に移りました（ト書きは v2 では要件・シナリオとして Sakka が書きます）。\n代わりに: sakka add \"…\"（対話で書くなら sakka write）".to_string()
         }
         "watch" => {
-            "`daihon watch` は Kantoku に移りました（見張りとデーモンは Kantoku に一本化しました）。\n代わりに: kantoku watch --root .（定期的に見張るなら kantoku watch --root . --interval 15m、常駐は kantoku daemon）".to_string()
+            "`daihon watch` は Kantoku に移りました（見張りとデーモンは Kantoku に一本化しました）。\n代わりに: kantoku watch --root .（定期的に見張るなら kantoku watch --root . --interval 15m、常駐させるなら kantoku daemon start）".to_string()
         }
         "fix" => {
             "`daihon fix` は Kantoku に移りました（修正ループは Kantoku が受け持ちます）。\n代わりに: kantoku fix（進み具合の確認は daihon status）".to_string()
