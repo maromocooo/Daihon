@@ -68,6 +68,31 @@ impl Project {
     }
 }
 
+/// `root` からの相対パス `rel` のファイルの、git の履歴にある版（新しい順に最大 `limit` 件）から、`pred` に合う最初の中身を返す。
+///
+/// git の管理下にない・履歴が無い・git を実行できない、のときは `None`。
+pub fn find_file_version(root: &Path, rel: &str, limit: usize, pred: impl Fn(&str) -> bool) -> Option<String> {
+    let log = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["log", "--format=%H", "-n", &limit.to_string(), "--", rel])
+        .output()
+        .ok()?;
+    if !log.status.success() {
+        return None;
+    }
+    for commit in String::from_utf8_lossy(&log.stdout).lines() {
+        let show = Command::new("git").arg("-C").arg(root).args(["show", &format!("{commit}:./{rel}")]).output().ok()?;
+        if show.status.success() {
+            let text = String::from_utf8_lossy(&show.stdout).into_owned();
+            if pred(&text) {
+                return Some(text);
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

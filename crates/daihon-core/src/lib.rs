@@ -6,7 +6,8 @@
 //! - 状態の読み書き: [`Project::record_check`] など（`record` モジュール）
 //! - 相手ごとの見せ方: [`worker_context`]・[`yakusha_context`]
 //! - 差分: [`diff`]。git の過去の時点の台本は [`git_source_at`]・[`Project::at_git_rev`]、比べる相手がないときは [`Project::empty_v2`]
-//! - ブラウザで見る 1 枚のページ: [`render_page`]・[`page_from_root`]（`daihon view` と Kantoku のアプリが使う）
+//! - ブラウザで見る 1 枚のページ: [`build_page`]・[`render_page`]・[`page_from_root`]（`daihon view` と Kantoku のアプリが使う）。
+//!   見た回の記録は [`visit`]、`--serve` の受け口（合言葉の確かめと記録の書き込み）は [`viewserve`]
 //! - 仕様の本文: [`SPEC_MARKDOWN`]
 //!
 //! `model` は v1（1 ファイル 1 シナリオ）の厳密な読み書きと形式チェック（従来の `daihon::model`）。
@@ -30,6 +31,8 @@ pub mod state;
 pub mod v2;
 pub(crate) mod validate;
 pub mod view;
+pub mod viewserve;
+pub mod visit;
 
 pub use config::CoreConfig;
 pub use derive::{
@@ -38,13 +41,15 @@ pub use derive::{
 };
 pub use diff::{DiffEntry, DiffKind, diff, render_diff};
 pub use git::git_source_at;
-pub use page::{Base, DEFAULT_SINCE, PageMeta, page_from_root, render_page};
+pub use page::{Base, DEFAULT_SINCE, PageMeta, PageOptions, RECORD_PATH, build_page, page_from_root, render_page};
 pub use issue::{Issue, RULES, Report, Rule, Severity};
 pub use project::{CoreError, CoreResult, Detected, Project, detect, find_v2_dir};
 pub use record::{CheckRecord, SpikeResultInput};
 pub use script::{Check, Dependency, Detail, Mode, Persona, ScenarioEntry, Script, Spike, Version};
 pub use source::{FsSource, MemSource, ScriptSource};
 pub use state::{By, Evidence, Finding, FindingFrom, Outcome, Record, RecordState, Rehearsal, SpikeVerdict, VirtualGap};
+pub use viewserve::{RecordAction, ServeOptions, ViewRequest, ViewResponse, apply_record, handle_request, new_page_token, verify_page_token};
+pub use visit::{DEFAULT_VISIT_GAP, parse_visit_gap};
 pub use view::{WorkerContext, YakushaContext, next_actionable, worker_context, yakusha_context};
 
 /// 台本の形式仕様（`docs/scenario-format.md`）の本文。Sakka がプロンプトに差し込むときに使う。
