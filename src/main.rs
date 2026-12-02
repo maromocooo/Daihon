@@ -234,17 +234,18 @@ enum Commands {
         json: bool,
     },
 
-    /// ペルソナとシナリオの一覧を 1 枚の HTML にする（v2。見るだけ。承認や記録はターミナルで）。
+    /// 自分がやることと台本の進み具合を 1 枚の HTML にする（v2）。
     ///
-    /// 承認待ちのペルソナと、比べる版から足した・変えた・見送ったシナリオが目立つ形で出る。
-    /// --out も --serve も無いときは、HTML を標準出力に出す。
-    #[command(after_help = "別の Mac から見るとき:\n  1. この Mac で `daihon view --serve` を動かす（127.0.0.1 だけで待ち受け、LAN には出さない）\n  2. 別の Mac のターミナルで `ssh -N -L 8787:127.0.0.1:8787 <ユーザー名>@<この Mac のホスト名か IP>` を打ち、つないだままにする\n  3. 別の Mac のブラウザで localhost の 8787 番（--port を変えたらその番号）を開く\nページは開き直すたびに台本を読み直します。止めるときは Ctrl-C。")]
+    /// 一番上に「あなたがやること」（承認・人の確認・判断）、続いて前回見たときからの変更、進み具合、シナリオ、ペルソナが出る。
+    /// --out で書き出したページは見るだけ（記録のコマンドを添える）。--serve で出したページでは、承認と人の確認をボタンで記録できる。
+    /// --out も --serve も無いときは、HTML を標準出力に出す。見た時点は手元の .daihon/ にだけ覚える（台本ディレクトリには書かない）。
+    #[command(after_help = "使い方:\n  daihon view --out view.html          1 枚の HTML に書き出す（見るだけ）\n  daihon view --serve [--port 8787]    127.0.0.1 だけで出す（承認と人の確認をボタンで記録できる）\n  daihon view --since HEAD~1           その版と比べた変更を出す（省くと前回ページを見た時点と比べる）\n  daihon view --visit-gap 10m          前にページを出してから 10 分あいたら、新しい見た回にする（既定 30 分）\n\n別の Mac から見るとき:\n  1. この Mac で `daihon view --serve` を動かす（127.0.0.1 だけで待ち受け、LAN には出さない）\n  2. 別の Mac のターミナルで `ssh -N -L 8787:127.0.0.1:8787 <ユーザー名>@<この Mac のホスト名か IP>` を打ち、つないだままにする\n  3. 別の Mac のブラウザで localhost の 8787 番（--port を変えたらその番号）を開く\nページは開き直すたびに台本を読み直します。止めるときは Ctrl-C。")]
     View {
-        /// 1 枚の HTML ファイルに書き出す先（例: view.html）
+        /// 1 枚の HTML ファイルに書き出す先（例: view.html）。書き出したページに記録のボタンは無い
         #[arg(long, value_name = "FILE", conflicts_with = "serve")]
         out: Option<PathBuf>,
 
-        /// 127.0.0.1 だけで待ち受けてページを出す（開き直すたびに台本を読み直す。Ctrl-C で止まる）
+        /// 127.0.0.1 だけで待ち受けてページを出す（開き直すたびに台本を読み直す。承認と人の確認をボタンで記録できる。Ctrl-C で止まる）
         #[arg(long)]
         serve: bool,
 
@@ -252,9 +253,13 @@ enum Commands {
         #[arg(long, default_value_t = daihon::viewcmd::DEFAULT_PORT)]
         port: u16,
 
-        /// 比べる版（git の ref。例: HEAD~1）。省くと HEAD と比べる（作業ツリーの、まだコミットしていない変更が出る）
+        /// 比べる版（git の ref。例: HEAD・HEAD~1）。省くと、前回ページを見た回の最後に出した時点と比べる（はじめてなら比べる相手が無いと出る）
         #[arg(long, value_name = "REF")]
         since: Option<String>,
+
+        /// 見た回の区切り。前にページを出してからこれだけあいたら、新しい見た回にする（既定 30 分。例: 30m・10m・2s・1h）
+        #[arg(long, value_name = "間", default_value = "30m", value_parser = parse_visit_gap)]
+        visit_gap: std::time::Duration,
     },
 
     /// 台本の形式仕様（docs/scenario-format.md）を出力する
@@ -582,7 +587,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         },
 
         Commands::Diff { since, json } => cmd_diff(&workdir, &since, json),
-        Commands::View { out, serve, port, since } => cmd_view(&workdir, out, serve, port, since),
+        Commands::View { out, serve, port, since, visit_gap } => cmd_view(&workdir, out, serve, port, since, visit_gap),
 
         Commands::Spec => {
             print!("{}", daihon_core::SPEC_MARKDOWN);
@@ -906,15 +911,28 @@ fn cmd_diff(workdir: &Path, since: &str, json: bool) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn cmd_view(workdir: &Path, out: Option<PathBuf>, serve: bool, port: u16, since: Option<String>) -> Result<ExitCode> {
+/// `--visit-gap` の値を読む（読み方は daihon-core に任せる）。
+fn parse_visit_gap(s: &str) -> std::result::Result<std::time::Duration, String> {
+    daihon_core::parse_visit_gap(s).map_err(|e| e.to_string())
+}
+
+fn cmd_view(
+    workdir: &Path,
+    out: Option<PathBuf>,
+    serve: bool,
+    port: u16,
+    since: Option<String>,
+    visit_gap: std::time::Duration,
+) -> Result<ExitCode> {
     use daihon::viewcmd;
+    let since = since.as_deref();
     if serve {
-        viewcmd::serve(workdir, since.as_deref(), port)?;
+        viewcmd::serve(workdir, since, visit_gap, port)?;
     } else if let Some(out) = out {
-        viewcmd::write_out(workdir, since.as_deref(), &out)?;
+        viewcmd::write_out(workdir, since, visit_gap, &out)?;
         println!("書き出しました: {}", out.display());
     } else {
-        print!("{}", viewcmd::build(workdir, since.as_deref())?);
+        print!("{}", viewcmd::build(workdir, since, visit_gap)?);
     }
     Ok(ExitCode::SUCCESS)
 }

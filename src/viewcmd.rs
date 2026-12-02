@@ -1,14 +1,15 @@
 //! `daihon view`: 台本を 1 枚の HTML に書き出す・127.0.0.1 だけで出す。
 //!
-//! ページそのもの（雛形と中身）は daihon-core の `page` モジュールが作る。ここは書き出し先と、見るだけの小さな HTTP サーバだけ。
+//! ページの組み立て、見た時点の記録、合言葉の確かめ、記録（承認・人の確認・作り直しの依頼）の書き込みは、
+//! すべて daihon-core（`daihon_core::page`・`daihon_core::viewserve`）が行う。ここは書き出し先と、小さな HTTP の配管だけ。
 //! - 待ち受けは 127.0.0.1 だけ（LAN には出さない。別の Mac からは ssh の転送ごしに見る）
-//! - 開き直すたびに台本を読み直す（起動し直さなくてよい）
-//! - GET と HEAD のほかは 405 で断る（承認や記録はターミナルで行う）
+//! - 要求 1 つごとに `daihon_core::viewserve::handle_request` に渡す（開き直すたびに台本を読み直す）
 //! - Ctrl-C（SIGINT）か SIGTERM ですぐに終わる
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
@@ -16,47 +17,61 @@ use anyhow::{Context, Result, anyhow};
 /// 既定のポート。
 pub const DEFAULT_PORT: u16 = 8787;
 
-/// ページを作る（`since` が `None` なら HEAD と比べる）。
-pub fn build(workdir: &Path, since: Option<&str>) -> Result<String> {
-    daihon_core::page_from_root(workdir, since).map_err(|e| anyhow!("{e}"))
+fn page_options(since: Option<&str>, visit_gap: Duration) -> daihon_core::PageOptions {
+    daihon_core::PageOptions { since: since.map(str::to_string), visit_gap, record_visit: true, token: None }
+}
+
+/// ページを作る（記録のボタンなし）。`since` が `None` なら前回ページを見た時点と比べる。見た時点を記録する。
+pub fn build(workdir: &Path, since: Option<&str>, visit_gap: Duration) -> Result<String> {
+    daihon_core::page::build_page(workdir, &page_options(since, visit_gap)).map_err(|e| anyhow!("{e}"))
 }
 
 /// `--out` の先に書き出す。
-pub fn write_out(workdir: &Path, since: Option<&str>, out: &Path) -> Result<()> {
-    let html = build(workdir, since)?;
+pub fn write_out(workdir: &Path, since: Option<&str>, visit_gap: Duration, out: &Path) -> Result<()> {
+    let html = build(workdir, since, visit_gap)?;
     std::fs::write(out, html).with_context(|| format!("{} に書けません", out.display()))?;
     Ok(())
 }
 
 /// 127.0.0.1:`port` で待ち受けて、ページを出し続ける（Ctrl-C で終わる）。
-pub fn serve(workdir: &Path, since: Option<&str>, port: u16) -> Result<()> {
-    // 起動の前に一度作って、台本や比べる版の誤りをここで知らせる。
-    build(workdir, since)?;
+pub fn serve(workdir: &Path, since: Option<&str>, visit_gap: Duration, port: u16) -> Result<()> {
+    // 起動の前に台本を一度読んで、台本や比べる版の誤りをここで知らせる（見た時点は記録しない）。
+    daihon_core::page::page_from_root(workdir, since).map_err(|e| anyhow!("{e}"))?;
     let listener = TcpListener::bind(("127.0.0.1", port))
         .with_context(|| format!("127.0.0.1:{port} で待ち受けられません（ほかのプロセスが使っていれば --port で変える）"))?;
     install_signal_handlers();
+    // 合言葉は起動のたびに daihon-core が作り、ページに埋め込む。記録の送信の確かめも daihon-core が行う。
+    let mut opts = daihon_core::viewserve::ServeOptions::new(daihon_core::viewserve::new_page_token());
+    opts.since = since.map(str::to_string);
+    opts.visit_gap = visit_gap;
+
     let url = format!("http://127.0.0.1:{port}/");
     println!("台本のページを出しています: {url}");
     println!("  127.0.0.1 だけで待ち受けています（LAN には出しません）。開き直すたびに台本を読み直します。止めるときは Ctrl-C。");
-    println!("  比べる版: {}", since.unwrap_or(daihon_core::DEFAULT_SINCE));
+    match since {
+        Some(rev) => println!("  比べる版: {rev}"),
+        None => println!("  比べる相手: 前回ページを見た時点（{} 分以上あいたら新しい見た回にする）", visit_gap.as_secs() / 60),
+    }
+    println!("  承認と人の確認は、ページのボタンで記録できます（台本の中身は書き換えません）。");
     println!("別の Mac から見るとき: その Mac のターミナルで次を打ち（つないだままにする）、ブラウザで http://localhost:{port}/ を開く");
     println!("  ssh -N -L {port}:127.0.0.1:{port} <ユーザー名>@<この Mac のホスト名か IP>");
     let _ = std::io::stdout().flush();
 
-    let workdir: PathBuf = workdir.to_path_buf();
-    let since: Option<String> = since.map(str::to_string);
+    let workdir: Arc<PathBuf> = Arc::new(workdir.to_path_buf());
+    let opts = Arc::new(opts);
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
-        let workdir = workdir.clone();
-        let since = since.clone();
+        let workdir = Arc::clone(&workdir);
+        let opts = Arc::clone(&opts);
         std::thread::spawn(move || {
-            let _ = handle(stream, &workdir, since.as_deref());
+            let _ = handle(stream, &workdir, &opts);
         });
     }
     Ok(())
 }
 
-fn handle(mut stream: TcpStream, workdir: &Path, since: Option<&str>) -> std::io::Result<()> {
+/// 要求を読み、daihon-core に答えを作ってもらって返す。
+fn handle(mut stream: TcpStream, workdir: &Path, opts: &daihon_core::viewserve::ServeOptions) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
     let mut reader = BufReader::new(stream.try_clone()?);
@@ -64,8 +79,13 @@ fn handle(mut stream: TcpStream, workdir: &Path, since: Option<&str>) -> std::io
     if reader.read_line(&mut request_line)? == 0 {
         return Ok(());
     }
-    // 見出しを読み切る（本文は読み捨てる）。
-    let mut content_length: u64 = 0;
+    let mut parts = request_line.split_whitespace();
+    let mut req = daihon_core::viewserve::ViewRequest {
+        method: parts.next().unwrap_or("").to_string(),
+        target: parts.next().unwrap_or("/").to_string(),
+        ..Default::default()
+    };
+    let mut content_length: usize = 0;
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line)? == 0 {
@@ -75,44 +95,24 @@ fn handle(mut stream: TcpStream, workdir: &Path, since: Option<&str>) -> std::io
         if t.is_empty() {
             break;
         }
-        if let Some((k, v)) = t.split_once(':')
-            && k.eq_ignore_ascii_case("content-length")
-        {
-            content_length = v.trim().parse().unwrap_or(0);
+        if let Some((k, v)) = t.split_once(':') {
+            if k.eq_ignore_ascii_case("content-length") {
+                content_length = v.trim().parse().unwrap_or(0);
+            }
+            req.headers.push((k.trim().to_string(), v.trim().to_string()));
         }
     }
+    let limit = daihon_core::viewserve::MAX_BODY + 1;
+    let mut body = Vec::new();
     if content_length > 0 {
-        let _ = std::io::copy(&mut reader.by_ref().take(content_length.min(1 << 20)), &mut std::io::sink());
+        reader.by_ref().take(content_length.min(limit) as u64).read_to_end(&mut body)?;
     }
+    req.body = body;
 
-    let mut parts = request_line.split_whitespace();
-    let method = parts.next().unwrap_or("");
-    let target = parts.next().unwrap_or("/");
-    let path = target.split(['?', '#']).next().unwrap_or("/");
-
-    let (status, ctype, body): (&str, &str, Vec<u8>) = match method {
-        "GET" | "HEAD" if path == "/" || path == "/index.html" => match build(workdir, since) {
-            Ok(html) => ("200 OK", "text/html; charset=utf-8", html.into_bytes()),
-            Err(e) => ("500 Internal Server Error", "text/plain; charset=utf-8", format!("台本を読めません: {e}\n").into_bytes()),
-        },
-        "GET" | "HEAD" => ("404 Not Found", "text/plain; charset=utf-8", "ありません（ページは / だけです）\n".as_bytes().to_vec()),
-        _ => (
-            "405 Method Not Allowed",
-            "text/plain; charset=utf-8",
-            "このページは見るだけです。承認や記録はターミナルで行います（daihon approve / daihon check）。\n".as_bytes().to_vec(),
-        ),
-    };
-    let mut head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n",
-        body.len()
-    );
-    if status.starts_with("405") {
-        head.push_str("Allow: GET, HEAD\r\n");
-    }
-    head.push_str("\r\n");
-    stream.write_all(head.as_bytes())?;
-    if method != "HEAD" {
-        stream.write_all(&body)?;
+    let resp = daihon_core::viewserve::handle_request(workdir, opts, &req);
+    stream.write_all(resp.head().as_bytes())?;
+    if req.method != "HEAD" {
+        stream.write_all(&resp.body)?;
     }
     stream.flush()?;
     let _ = stream.shutdown(std::net::Shutdown::Write);

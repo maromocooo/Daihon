@@ -50,7 +50,7 @@ kantoku watch --root .               # watching is Kantoku's job
 daihon check <scenario> <check> --pass --device "built-in keyboard"   # what a person verified
 daihon approve persona <id>          # approve a persona (owner only)
 daihon diff --since HEAD~1           # what changed in the scenario list
-daihon view --serve                  # personas and scenarios as a page on 127.0.0.1:8787 (from another Mac: ssh -N -L)
+daihon view --serve                  # your to-dos and progress as a page on 127.0.0.1:8787, with approve / pass / fail buttons (from another Mac: ssh -N -L)
 daihon tui                           # browse progress and record manual checks
 ```
 
@@ -67,7 +67,7 @@ v1 scripts (`scenarios/*.md`) keep working without migration: `validate`, `statu
 | `daihon check <scenario> <check> --pass\|--fail\|--reset` | Record a check verified by a person (v2: `by: human` in `state/`; v1: written back into the Markdown). `daihon check spike <id> --go\|--conditional <c>\|--no-go --reason <r> [--unmet p1,p2]` records a spike result (`--unmet` lists the criteria that were not met) |
 | `daihon approve persona <id>` | Approve a persona (v2) |
 | `daihon diff [--since <ref>] [--json]` | Compare the scenario list at two points in git (v2) |
-| `daihon view [--out <file>\|--serve [--port 8787]] [--since <ref>]` | Render personas and scenarios as one self-contained, view-only HTML page (v2), highlighting personas awaiting approval and scenarios added, changed or declined since a revision (default HEAD). `--serve` listens on 127.0.0.1 only and re-reads the script on every load. The page is built by `daihon-core`'s `page` module |
+| `daihon view [--out <file>\|--serve [--port 8787]] [--since <ref>] [--visit-gap 30m]` | Render one self-contained HTML page (v2): "what you need to do" (approvals, manual checks, decisions) on top, then changes since you last viewed the page (scenarios added, changed or declined, failed checks and spike results, uncommitted ones included), progress, scenarios and personas. By default it compares with the end of your previous visit (a new visit starts after `--visit-gap`, default 30 minutes; the time is kept only in the local `.daihon/`); `--since <ref>` compares with that revision instead. `--out` pages have no buttons and show the record commands; `--serve` listens on 127.0.0.1 only, re-reads the script on every load, and lets you approve personas and record manual checks with buttons, accepted only with the per-server passphrase embedded in the page (state only; the script contents are never rewritten). The page and the record endpoint live in `daihon-core` (`page`, `viewserve`, `visit`) |
 | `daihon spec` | Print the format specification |
 | `daihon migrate [--dry-run]` | Create a v2 script from a v1 one (v1 files are kept) |
 | `daihon tui` | Browse the script and progress; record `[manual]` checks (v1 and v2) |
