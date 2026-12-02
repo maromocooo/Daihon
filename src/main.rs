@@ -234,6 +234,29 @@ enum Commands {
         json: bool,
     },
 
+    /// ペルソナとシナリオの一覧を 1 枚の HTML にする（v2。見るだけ。承認や記録はターミナルで）。
+    ///
+    /// 承認待ちのペルソナと、比べる版から足した・変えた・見送ったシナリオが目立つ形で出る。
+    /// --out も --serve も無いときは、HTML を標準出力に出す。
+    #[command(after_help = "別の Mac から見るとき:\n  1. この Mac で `daihon view --serve` を動かす（127.0.0.1 だけで待ち受け、LAN には出さない）\n  2. 別の Mac のターミナルで `ssh -N -L 8787:127.0.0.1:8787 <ユーザー名>@<この Mac のホスト名か IP>` を打ち、つないだままにする\n  3. 別の Mac のブラウザで localhost の 8787 番（--port を変えたらその番号）を開く\nページは開き直すたびに台本を読み直します。止めるときは Ctrl-C。")]
+    View {
+        /// 1 枚の HTML ファイルに書き出す先（例: view.html）
+        #[arg(long, value_name = "FILE", conflicts_with = "serve")]
+        out: Option<PathBuf>,
+
+        /// 127.0.0.1 だけで待ち受けてページを出す（開き直すたびに台本を読み直す。Ctrl-C で止まる）
+        #[arg(long)]
+        serve: bool,
+
+        /// 待ち受けるポート（--serve のとき。既定 8787）
+        #[arg(long, default_value_t = daihon::viewcmd::DEFAULT_PORT)]
+        port: u16,
+
+        /// 比べる版（git の ref。例: HEAD~1）。省くと HEAD と比べる（作業ツリーの、まだコミットしていない変更が出る）
+        #[arg(long, value_name = "REF")]
+        since: Option<String>,
+    },
+
     /// 台本の形式仕様（docs/scenario-format.md）を出力する
     Spec,
 
@@ -559,6 +582,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         },
 
         Commands::Diff { since, json } => cmd_diff(&workdir, &since, json),
+        Commands::View { out, serve, port, since } => cmd_view(&workdir, out, serve, port, since),
 
         Commands::Spec => {
             print!("{}", daihon_core::SPEC_MARKDOWN);
@@ -878,6 +902,19 @@ fn cmd_diff(workdir: &Path, since: &str, json: bool) -> Result<ExitCode> {
         println!("変更なし（{since} と比べて）");
     } else {
         print!("{}", daihon_core::render_diff(&entries));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_view(workdir: &Path, out: Option<PathBuf>, serve: bool, port: u16, since: Option<String>) -> Result<ExitCode> {
+    use daihon::viewcmd;
+    if serve {
+        viewcmd::serve(workdir, since.as_deref(), port)?;
+    } else if let Some(out) = out {
+        viewcmd::write_out(workdir, since.as_deref(), &out)?;
+        println!("書き出しました: {}", out.display());
+    } else {
+        print!("{}", viewcmd::build(workdir, since.as_deref())?);
     }
     Ok(ExitCode::SUCCESS)
 }
