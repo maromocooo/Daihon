@@ -239,6 +239,8 @@ pub fn parse_v1_file(text: &str, rel: &str, issues: &mut Vec<Issue>) -> Option<L
                 operation,
                 expect,
                 covers: Vec::new(),
+                spikes: Vec::new(),
+                spike_line: 0,
                 line: no,
                 def_hash,
             });
