@@ -431,3 +431,22 @@ fn fix_queue_adds_once_lists_in_order_and_drops_when_checks_stop_failing() {
     let html = daihon_core::render_page(&reread.script, daihon_core::Base::Script(&reread.script), &daihon_core::PageMeta::new("HEAD", "x"));
     assert!(!html.contains("順番待ち"));
 }
+
+#[test]
+fn record_check_keeps_records_written_by_another_writer_after_open() {
+    // 見張りが台本を読み込んだあと、ほかの書き手（人の `daihon check`）が同じシナリオに記録を付けても、
+    // 見張りの記録で消さない（書く前にディスクから読み直す）。
+    let (tmp, mut watcher) = temp_v2();
+    let mut human = Project::open(tmp.path()).unwrap();
+    human
+        .record_check("done-notify", "s2-c2", CheckRecord::new(RecordState::Failed, By::Human).summary("本文の文字が小さい"))
+        .unwrap();
+    let ev = Evidence { script: Some(watcher.script_path("done-notify", "s1-c2")), exit_code: Some(0), ..Default::default() };
+    watcher.record_check("done-notify", "s1-c2", CheckRecord::new(RecordState::Passed, By::Script).evidence(ev)).unwrap();
+    let fresh = Project::open(tmp.path()).unwrap();
+    let st = &fresh.script.state.scenarios["done-notify"];
+    let h = st.checks["s2-c2"].result.as_ref().expect("人の記録が残る");
+    assert_eq!(h.by, By::Human);
+    assert_eq!(h.state, RecordState::Failed);
+    assert_eq!(st.checks["s1-c2"].result.as_ref().unwrap().by, By::Script);
+}
