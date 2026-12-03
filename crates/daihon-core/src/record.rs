@@ -110,6 +110,11 @@ impl Project {
         Ok(e)
     }
 
+    /// 人の記録を書いたあとのファイルを、人の記録の控え（[`crate::human_log`]）に足す。
+    fn note_human(&self, rel: &str) {
+        crate::human_log::note_human_write(&self.abs(rel));
+    }
+
     fn scenario_state_rel(&self, scenario: &str) -> String {
         format!("{}/scenarios/{scenario}.json", self.script.state_dir())
     }
@@ -171,8 +176,13 @@ impl Project {
             let overflow = ce.history.len().saturating_sub(HISTORY_LIMIT);
             ce.history.drain(..overflow);
         }
+        let human = record.by == By::Human;
         ce.result = Some(record);
-        self.write_scenario_state(st)
+        self.write_scenario_state(st)?;
+        if human {
+            self.note_human(&self.scenario_state_rel(scenario));
+        }
+        Ok(())
     }
 
     /// 土台確認を記録する（`[foundation]` のチェックだけ。by は human）。
@@ -206,7 +216,9 @@ impl Project {
         }
         let mut st = self.scenario_state(scenario);
         st.checks.entry(check.to_string()).or_default().foundation = Some(record);
-        self.write_scenario_state(st)
+        self.write_scenario_state(st)?;
+        self.note_human(&self.scenario_state_rel(scenario));
+        Ok(())
     }
 
     /// 先行調査の結果を記録する。
@@ -258,9 +270,13 @@ impl Project {
             }
             None => SpikeState { daihon: 2, spike: spike.to_string(), current, history: Vec::new() },
         };
+        let human = st.current.by == By::Human;
         let rel = format!("{}/spikes/{spike}.json", self.script.state_dir());
         atomic_write(&self.abs(&rel), &to_json_string(&st)).map_err(|e| io(e, &rel))?;
         self.script.state.spikes.insert(spike.to_string(), st);
+        if human {
+            self.note_human(&rel);
+        }
         Ok(())
     }
 
@@ -280,6 +296,7 @@ impl Project {
         let rel = format!("{}/approvals.json", self.script.state_dir());
         atomic_write(&self.abs(&rel), &to_json_string(&approvals)).map_err(|e| io(e, &rel))?;
         self.script.state.approvals = approvals;
+        self.note_human(&rel);
         Ok(())
     }
 
@@ -310,6 +327,9 @@ impl Project {
             return Err(invalid(format!("発見 `{}` はもうあります（書き換えない。新しい id で置く）", finding.id)));
         }
         atomic_write(&self.abs(&rel), &to_json_string(&finding)).map_err(|e| io(e, &rel))?;
+        if finding.from == crate::state::FindingFrom::Human {
+            self.note_human(&rel);
+        }
         self.script.state.findings.push(finding);
         self.script.state.findings.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(rel)

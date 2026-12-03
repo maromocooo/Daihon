@@ -10,6 +10,7 @@ fn run_in(dir: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_daihon"))
         .args(args)
         .current_dir(dir)
+        .env_remove("DAIHON_AGENT")
         .stdin(Stdio::null())
         .env_remove("DAIHON_INTERNAL_RUN")
         .output()

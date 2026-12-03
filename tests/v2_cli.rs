@@ -10,7 +10,7 @@ fn bin() -> &'static str {
 }
 
 fn run(dir: &Path, args: &[&str]) -> Output {
-    Command::new(bin()).args(args).current_dir(dir).output().expect("run daihon")
+    Command::new(bin()).args(args).current_dir(dir).env_remove("DAIHON_AGENT").output().expect("run daihon")
 }
 
 fn stdout(o: &Output) -> String {
@@ -65,6 +65,56 @@ fn validate_and_status_on_examples_v2() {
     assert_eq!(s1[1]["record"]["evidence"]["script"], "daihon/state/scripts/done-notify/s1-c2.sh");
     assert_eq!(s1[2]["record"]["evidence"]["probability"], 0.97);
     assert_eq!(s1[0]["foundation"]["by"], "human");
+}
+
+#[test]
+fn agent_mark_refuses_check_and_approve() {
+    let tmp = temp_v2();
+    let state_dir = tmp.path().join("daihon/state");
+    let snapshot = |d: &Path| {
+        let mut v: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+        let mut stack = vec![d.to_path_buf()];
+        while let Some(p) = stack.pop() {
+            for e in std::fs::read_dir(&p).unwrap() {
+                let e = e.unwrap().path();
+                if e.is_dir() { stack.push(e) } else { v.push((e.clone(), std::fs::read(&e).unwrap())) }
+            }
+        }
+        v.sort();
+        v
+    };
+    let before = snapshot(&state_dir);
+    let marked = |args: &[&str]| {
+        Command::new(bin()).args(args).current_dir(tmp.path()).env("DAIHON_AGENT", "kantoku-developer").output().unwrap()
+    };
+    for args in [&["check", "done-notify", "s2-c2", "--pass"][..], &["approve", "persona", "two-machine-dev"]] {
+        let o = marked(args);
+        assert!(!o.status.success(), "{args:?}");
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(err.contains("開発役") && err.contains("DAIHON_AGENT"), "{err}");
+    }
+    assert!(before == snapshot(&state_dir), "目印のある環境からは状態を変えない");
+    // 空の目印は目印なし
+    let o = Command::new(bin()).args(["check", "done-notify", "s2-c2", "--pass"]).current_dir(tmp.path()).env("DAIHON_AGENT", "").output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
+#[test]
+fn human_records_are_noted_in_the_git_dir() {
+    let tmp = temp_v2();
+    assert!(Command::new("git").arg("-C").arg(tmp.path()).args(["init", "-q"]).status().unwrap().success());
+    let o = run(tmp.path(), &["check", "done-notify", "s2-c2", "--fail", "--reason", "本文の文字が小さい"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let state = tmp.path().join("daihon/state/scenarios/done-notify.json");
+    let log = daihon_core::human_log::human_log_path(&state).unwrap();
+    assert!(log.starts_with(std::fs::canonicalize(tmp.path().join(".git")).unwrap()), "{}", log.display());
+    assert_eq!(daihon_core::human_log::human_written(&log, 0, &[state.clone()]), vec![state.clone()]);
+    assert!(run(tmp.path(), &["approve", "persona", "two-machine-dev"]).status.success());
+    let approvals = tmp.path().join("daihon/state/approvals.json");
+    assert_eq!(daihon_core::human_log::human_written(&log, 0, &[approvals.clone()]), vec![approvals]);
+    // 直接書き換えたものは人の記録にならない
+    std::fs::write(&state, "{}\n").unwrap();
+    assert!(daihon_core::human_log::human_written(&log, 0, &[state]).is_empty());
 }
 
 #[test]
