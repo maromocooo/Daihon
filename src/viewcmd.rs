@@ -60,7 +60,7 @@ pub fn serve(workdir: &Path, since: Option<&str>, visit_gap: Duration, port: u16
             daihon_core::human_log::AGENT_MARK_ENV
         );
     }
-    println!("  承認と人の確認は、ページのボタンで記録できます（台本の中身は書き換えません）。");
+    println!("  承認・人の確認・判断は、ページのボタンで記録できます（台本の中身は書き換えません）。");
     println!("別の Mac から見るとき: その Mac のターミナルで次を打ち（つないだままにする）、ブラウザで http://localhost:{port}/ を開く");
     println!("  ssh -N -L {port}:127.0.0.1:{port} <ユーザー名>@<この Mac のホスト名か IP>");
     let _ = std::io::stdout().flush();

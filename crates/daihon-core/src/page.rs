@@ -656,6 +656,39 @@ fn spike_go_form(token: &str, spike: &str, prefill: Option<&str>) -> String {
     rec_button(token, &[("do", "spike-go"), ("spike", spike)], "可に上げる", "ok", Some(("条件が満たされた根拠（1 行）", prefill)))
 }
 
+/// 判断のカードの選択肢のボタン（選ぶとどうなるかの 1 行をボタンの中に添える）。`target` は `("spike", id)` か `("finding", id)`。
+fn choice_buttons(target: (&str, &str), choices: &[crate::choice::Choice]) -> Vec<String> {
+    choices
+        .iter()
+        .map(|c| {
+            let mut h = String::from("<span class=\"rec choice\"><button type=\"button\" class=\"btn choice\" data-do=\"choose\"");
+            let _ = write!(h, " data-{}=\"{}\" data-pick=\"{}\"", target.0, escape_html(target.1), c.pick.as_str());
+            if c.pick == crate::choice::Pick::Option {
+                let _ = write!(h, " data-choice=\"{}\"", escape_html(&c.label));
+            }
+            let _ = write!(
+                h,
+                "><span class=\"choice-label\">{}</span><span class=\"choice-hint\">{}</span></button></span>",
+                escape_html(&c.label),
+                escape_html(&c.hint)
+            );
+            h
+        })
+        .collect()
+}
+
+/// 判断のカードに選択肢を付ける（`--serve` のときはボタン、そうでなければ「くわしく」に選べる道を並べる）。
+fn add_choices(t: &mut Task, target: (&str, &str), choices: &[crate::choice::Choice], token: Option<&str>) {
+    if token.is_some() {
+        t.buttons.extend(choice_buttons(target, choices));
+        t.later = true;
+    } else {
+        for c in choices {
+            t.details.push(format!("<b>選べる道：</b>{}（{}）", escape_html(&c.label), escape_html(&c.hint)));
+        }
+    }
+}
+
 /// 人の確認のカードに添える「この 1 回で済むもの」（土台の確認と、つながった先行調査の残りの条件）。
 fn also_done_line(report: &StatusReport, c: &CheckView) -> Option<String> {
     let mut parts = Vec::new();
@@ -706,6 +739,7 @@ fn conditional_spike_task(script: &Script, s: &SpikeView, token: Option<&str>) -
                 t.buttons.push(spike_go_form(tok, &s.id, None));
                 t.later = true;
             }
+            add_choices(&mut t, ("spike", &s.id), &crate::choice::spike_choices(script, &s.id, s.overdue), token);
             t.consult.push(("Sakka と相談するとき".into(), format!("sakka consult --spike {}", s.id)));
             Some(t)
         }
@@ -729,6 +763,7 @@ fn conditional_spike_task(script: &Script, s: &SpikeView, token: Option<&str>) -
                 t.buttons.push(spike_go_form(tok, &s.id, Some(&reason)));
                 t.later = true;
             }
+            add_choices(&mut t, ("spike", &s.id), &crate::choice::spike_choices(script, &s.id, s.overdue), token);
             Some(t)
         }
     }
@@ -970,6 +1005,10 @@ fn collect_tasks(script: &Script, report: &StatusReport, token: Option<&str>, ap
     // （`--serve` ではボタン、`--out` では打ち方）も出す。人の確認につながっていて、その確認がまだなら
     // ここには出さず、その人の確認のカードに「この 1 回で済むもの」として添える。
     for s in report_spikes {
+        // 今の結果にオーナーがもう選んでいれば（選んだ発見があれば）出さない
+        if crate::choice::spike_answered(script, &s.id) {
+            continue;
+        }
         if s.status == SpikeStatus::Conditional {
             if let Some(t) = conditional_spike_task(script, s, token) {
                 decide.push(t);
@@ -998,16 +1037,25 @@ fn collect_tasks(script: &Script, report: &StatusReport, token: Option<&str>, ap
             format!("先行調査 {} · {what}", escape_html(&s.id)),
             body,
         );
+        add_choices(&mut t, ("spike", &s.id), &crate::choice::spike_choices(script, &s.id, s.overdue), token);
         t.consult.push(("Sakka と相談するとき".into(), format!("sakka consult --spike {}", s.id)));
         decide.push(t);
     }
-    // 判断: 詰まりの知らせ（未仕分けの発見のうち kind が stuck のもの。ボタンは付けない）
-    for f in crate::derive::untriaged_findings(script).into_iter().filter(|f| f.kind == "stuck") {
+    // 判断: 詰まりの知らせ（未仕分けの発見のうち kind が stuck のもの。オーナーがもう選んだものは出さない）。
+    // 選択肢は発見の案と「Sakka と相談する」
+    for f in crate::derive::untriaged_findings(script)
+        .into_iter()
+        .filter(|f| f.kind == "stuck" && !crate::choice::finding_answered(script, &f.id))
+    {
         let mut body = vec![format!("<b>何が起きたか：</b>{}", inline(&f.summary))];
         if let Some(s) = &f.suggestion {
             body.push(format!("<b>提案：</b>{}", inline(s)));
         }
-        body.push("<b>決めてほしいこと：</b>どう続けるか（直し方・範囲を縮める・見送る）を Sakka と決めます".into());
+        if token.is_some() {
+            body.push("<b>決めてほしいこと：</b>どう続けるか。下の選択肢から選ぶと、次の Sakka の回が台本に書きます".into());
+        } else {
+            body.push("<b>決めてほしいこと：</b>どう続けるか（直し方・範囲を縮める・見送る）を Sakka と決めます".into());
+        }
         let mut sub = vec![escape_html(&f.id)];
         if let Some(s) = &f.scenario {
             sub.push(escape_html(s));
@@ -1016,6 +1064,7 @@ fn collect_tasks(script: &Script, report: &StatusReport, token: Option<&str>, ap
         if let Some(d) = &f.detail {
             t.details.push(format!("<b>くわしい内容：</b>{}", inline(d)));
         }
+        add_choices(&mut t, ("finding", &f.id), &crate::choice::finding_choices(f), token);
         t.consult.push(("Sakka と相談するとき".into(), format!("sakka consult --finding {}", f.id)));
         decide.push(t);
     }
@@ -1650,8 +1699,9 @@ dialog::backdrop { background: rgba(0, 0, 0, .35); }
 .toast { position: fixed; top: 16px; right: 16px; z-index: 50; max-width: min(420px, calc(100% - 32px)); background: var(--ink); color: #fff;
   border-radius: 10px; padding: 10px 14px; font-size: 14px; box-shadow: 0 6px 24px rgba(0,0,0,.18); opacity: 0; transform: translateY(-8px);
   transition: opacity .2s, transform .2s; pointer-events: none; }
-.toast.show { opacity: 1; transform: none; }
+.toast.show { opacity: 1; transform: none; pointer-events: auto; }
 .toast.bad { background: var(--bad); }
+.toast .undo { margin-left: 10px; padding: 1px 10px; background: transparent; color: #fff; border-color: rgba(255,255,255,.7); }
 ol.steps { margin: 2px 0 0; padding-left: 22px; color: var(--ink); }
 details.more, details.raw { margin-top: 8px; }
 details.more > summary, details.raw > summary { cursor: pointer; font-size: 12px; color: var(--sub); }
@@ -1669,6 +1719,8 @@ details.req > div.check { margin-left: 18px; }
 .btn.ok { background: var(--ok); border-color: var(--ok); color: #fff; }
 .btn.bad { background: #fff; border-color: var(--bad); color: var(--bad); }
 .btn.later { color: var(--sub); }
+.btn.choice { display: inline-flex; flex-direction: column; align-items: flex-start; text-align: left; max-width: 100%; padding: 5px 12px; }
+.btn.choice .choice-hint { font-weight: 400; font-size: 12px; color: var(--sub); }
 input.reason { font: inherit; font-size: 13px; border: 1px solid var(--line); border-radius: 8px; padding: 3px 8px; min-width: 14em; }
 @media (max-width: 700px) {
   details.sc > summary { grid-template-columns: 1fr; }
@@ -1701,7 +1753,9 @@ const SCRIPT: &str = r#"
   });
 })();
 (function () {
-  // あなたがやることの件数を、画面に残っている項目の数に合わせる（空になれば今日の確認は終わり）
+  // あなたがやることの件数を、画面に残っている項目の数に合わせる（空になれば今日の確認は終わり。取り消しで戻れば元の文に）
+  var todoNote = document.querySelector('section.todo .todo-head span');
+  var todoNoteText = todoNote ? todoNote.textContent : '';
   function recount() {
     var sec = document.querySelector('section.todo');
     if (!sec) return;
@@ -1709,10 +1763,13 @@ const SCRIPT: &str = r#"
     Array.prototype.forEach.call(sec.querySelectorAll('.task'), function (t) { if (t.style.display !== 'none') n++; });
     var head = sec.querySelector('.todo-head strong');
     if (head) head.textContent = 'あなたがやること ' + n + ' 件';
+    var note = sec.querySelector('.todo-head span');
     if (n === 0) {
       sec.classList.add('empty');
-      var note = sec.querySelector('.todo-head span');
       if (note) note.textContent = '今日の確認は終わりです';
+    } else if (sec.classList.contains('empty') && sec.querySelector('.task')) {
+      sec.classList.remove('empty');
+      if (note) note.textContent = todoNoteText;
     }
   }
   function drop(t) { if (t) { t.style.display = 'none'; recount(); } }
@@ -1726,11 +1783,57 @@ const SCRIPT: &str = r#"
   var box = document.getElementById('toast');
   if (!page || !box) return;
   var timer = null;
-  function tell(text, bad) {
-    box.textContent = text;
+  var wait = 3500;
+  function hide() { box.className = 'toast'; }
+  // 知らせを出す。`undo` があれば（記録の口の応答に取り消しの印があれば）「取り消す」を並べる
+  function tell(text, bad, undo) {
+    box.innerHTML = '';
+    var msg = document.createElement('span');
+    msg.textContent = text;
+    box.appendChild(msg);
+    if (undo) {
+      var u = document.createElement('button');
+      u.type = 'button';
+      u.className = 'btn undo';
+      u.textContent = '取り消す';
+      u.addEventListener('click', function () { undoIt(undo, u); });
+      box.appendChild(u);
+    }
     box.className = 'toast show' + (bad ? ' bad' : '');
+    wait = undo ? 10000 : (bad ? 7000 : 3500);
     if (timer) clearTimeout(timer);
-    timer = setTimeout(function () { box.className = 'toast'; }, bad ? 7000 : 3500);
+    timer = setTimeout(hide, wait);
+  }
+  // 知らせの上にいるあいだは消さない
+  box.addEventListener('mouseenter', function () { if (timer) clearTimeout(timer); });
+  box.addEventListener('mouseleave', function () { if (box.className.indexOf('show') >= 0) timer = setTimeout(hide, wait); });
+  function post(p) {
+    p.set('token', page);
+    return fetch('/record', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: p.toString(),
+      credentials: 'same-origin'
+    }).then(reply);
+  }
+  // 「取り消す」: その押下で付いた記録を押す前の形に戻し、消したカードと件数も戻す（ページは切り替えない）
+  function undoIt(undo, u) {
+    u.disabled = true;
+    var p = new URLSearchParams();
+    p.set('do', 'undo');
+    p.set('undo', undo.id);
+    post(p).then(function (j) {
+      if (j && j.ok) {
+        undo.restore();
+        tell(j.message || '取り消しました', false);
+      } else {
+        u.disabled = false;
+        tell((j && (j.message || j.error)) || '取り消せませんでした', true);
+      }
+    }, function () {
+      u.disabled = false;
+      tell('記録の口につながりませんでした。取り消していません', true);
+    });
   }
   function reply(res) {
     return res.json().then(function (j) { return j; }, function () {
@@ -1740,28 +1843,37 @@ const SCRIPT: &str = r#"
       return j;
     });
   }
+  // 記録したあとの片づけ。戻り値は、取り消したときに画面を元に戻す関数
   function recorded(b) {
     var d = b.closest('dialog');
     if (d) {
       if (typeof d.close === 'function') d.close(); else d.removeAttribute('open');
       var who = b.getAttribute('data-persona');
+      var hidden = [], off = [];
       Array.prototype.forEach.call(document.querySelectorAll('section.todo .task'), function (t) {
-        if (who && t.getAttribute('data-persona') === who) t.style.display = 'none';
+        if (who && t.getAttribute('data-persona') === who && t.style.display !== 'none') { t.style.display = 'none'; hidden.push(t); }
       });
-      Array.prototype.forEach.call(d.querySelectorAll('button[data-do]'), function (x) { x.disabled = true; });
+      Array.prototype.forEach.call(d.querySelectorAll('button[data-do]'), function (x) { if (!x.disabled) { x.disabled = true; off.push(x); } });
       recount();
-      return;
+      return function () {
+        hidden.forEach(function (t) { t.style.display = ''; });
+        off.forEach(function (x) { x.disabled = false; });
+        recount();
+      };
     }
     var t = b.closest('section.todo .task');
-    if (t) { drop(t); return; }
+    if (t) { drop(t); return function () { t.style.display = ''; recount(); }; }
     var row = b.closest('.actions');
     if (row) {
+      var saved = row.innerHTML;
       var done = document.createElement('span');
       done.className = 'why';
       done.textContent = '記録しました（開き直すと結果に反映されます）';
       row.innerHTML = '';
       row.appendChild(done);
+      return function () { row.innerHTML = saved; };
     }
+    return function () {};
   }
   document.addEventListener('click', function (ev) {
     var b = ev.target.closest ? ev.target.closest('button[data-do]') : null;
@@ -1780,18 +1892,12 @@ const SCRIPT: &str = r#"
       }
       p.set('reason', why);
     }
-    p.set('token', page);
     b.disabled = true;
-    fetch('/record', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: p.toString(),
-      credentials: 'same-origin'
-    }).then(reply).then(function (j) {
+    post(p).then(function (j) {
       b.disabled = false;
       if (j && j.ok) {
-        recorded(b);
-        tell(j.message || '記録しました', false);
+        var restore = recorded(b);
+        tell(j.message || '記録しました', false, j.undo ? { id: j.undo, restore: restore } : null);
       } else {
         tell((j && (j.message || j.error)) || '記録できませんでした', true);
       }
@@ -1927,7 +2033,7 @@ pub fn render_page(script: &Script, base: Base<'_>, meta: &PageMeta<'_>) -> Stri
     } else {
         h.push_str("<section class=\"todo\">\n");
         let how = if token.is_some() {
-            "承認と人の確認は、各項目のボタンでその場で記録できます（台本の中身は書き換えません）"
+            "承認・人の確認・判断は、各項目のボタンでその場で記録できます（台本の中身は書き換えません）"
         } else {
             "記録は各項目のコマンドで行います"
         };

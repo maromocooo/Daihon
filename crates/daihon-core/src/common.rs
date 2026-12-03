@@ -267,6 +267,11 @@ pub fn now_rfc3339() -> String {
 
 /// 同じディレクトリの一時ファイルに書いてから名前を変えて置き換える（18.1）。
 pub fn atomic_write(path: &Path, contents: &str) -> io::Result<()> {
+    atomic_write_bytes(path, contents.as_bytes())
+}
+
+/// [`atomic_write`] のバイト列版。
+pub fn atomic_write_bytes(path: &Path, contents: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
