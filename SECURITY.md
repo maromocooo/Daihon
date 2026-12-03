@@ -39,6 +39,10 @@ Examples of what is in scope:
 - reading script files (`daihon/`), state files, and `.daihon.toml` from a repository
 - anything that lets a page or a file write outside the script's state directory
 
+## Known limitations
+
+- **The agent mark stops accidents, not a determined agent.** Kantoku marks the developer agent's process (environment variable `DAIHON_AGENT`), and Daihon refuses human records (`daihon check`, `daihon approve`, the page's record buttons) from a marked environment. Human records are also noted in a log inside the git directory, so the fix loop can tell a person's record from a rewritten state file. An agent that deliberately removes the mark, writes that log itself, or sends a record to a page a person is serving can still make a record that looks human. A stronger form (signing human records with a key the agent cannot read, or running the agent without write access to the state) is not built yet.
+
 ## 日本語
 
 ### 脆弱性の知らせ方
@@ -75,3 +79,7 @@ Daihon には、まだ版のタグがありません。直すのは、開発中�
 - 手元のページのサーバ（`daihon view --serve`）。127.0.0.1 だけで待ち受け、ページの合言葉が付いた記録だけを受け付けるはずのもの
 - リポジトリの台本（`daihon/`）、状態のファイル、`.daihon.toml` の読み込み
 - ページやファイルから、台本の状態のディレクトリの外に書き込めてしまうもの
+
+### 分かっている限界
+
+- **エージェントの目印は、うっかりを止める仕組みで、わざと逃れる開発役は止められません。** Kantoku は開発役のプロセスに目印（環境変数 `DAIHON_AGENT`）を付け、Daihon は目印のある環境からの人の記録（`daihon check`・`daihon approve`・ページの記録のボタン）を断ります。人の記録は git の管理フォルダの中の控えにも残り、修正ループは、人の記録と、状態のファイルの書き換えを見分けます。ただ、目印をわざと外す、控えを自分で書く、人が出しているページに記録を送る、といったことをする開発役は、人の記録に見えるものを作れます。強い形（開発役が読めない鍵で人の記録に署名する、開発役を状態に書けない権限で動かす）は、まだ作っていません。
