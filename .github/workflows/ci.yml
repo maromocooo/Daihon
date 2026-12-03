@@ -1,0 +1,71 @@
+# Linux CI: build and test the whole workspace (`daihon` CLI and `daihon-core`).
+# On failure, each step prints the relevant part of its output as an error annotation.
+name: CI
+
+on:
+  push:
+    branches: [dev]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    name: build and test on Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - name: Check out Daihon
+        uses: actions/checkout@v7
+
+      - name: Set up Rust (stable)
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Cache cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-
+
+      - name: Prepare annotation helpers
+        run: |
+          cat > "$RUNNER_TEMP/ci-lib.sh" <<'EOF'
+          annot_escape() { sed -e 's/%/%25/g' -e 's/\r/%0D/g' | awk 'BEGIN { ORS = "%0A" } { print }'; }
+          # fail_tail TITLE FILE [LINES]: the end of FILE as one error annotation.
+          fail_tail() { echo "::error title=$1::$(tail -n "${3:-30}" "$2" | annot_escape)"; }
+          # fail_tests TITLE FILE: the failing tests and their panic messages, then the summary.
+          fail_tests() {
+            { grep -E -A 4 '^---- .* stdout ----$' "$2" | head -n 40; grep -E '^test result:|^error' "$2" | tail -n 5; } > "$2.short" || true
+            [ -s "$2.short" ] || tail -n 30 "$2" > "$2.short"
+            echo "::error title=$1::$(head -n 45 "$2.short" | annot_escape)"
+          }
+          EOF
+
+      - name: Build (cargo build --workspace)
+        run: |
+          source "$RUNNER_TEMP/ci-lib.sh"
+          log="$RUNNER_TEMP/build.log"
+          if ! cargo build --workspace 2>&1 | tee "$log"; then
+            fail_tail "cargo build failed" "$log"
+            exit 1
+          fi
+
+      - name: Test (cargo test --workspace)
+        run: |
+          source "$RUNNER_TEMP/ci-lib.sh"
+          log="$RUNNER_TEMP/test.log"
+          if ! cargo test --workspace 2>&1 | tee "$log"; then
+            fail_tests "cargo test failed" "$log"
+            exit 1
+          fi
