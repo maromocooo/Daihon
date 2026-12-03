@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """試験台ミニ CLI（段階4・5 検証用・Daihon v2 の見本 examples/v2 の試験台）.
 
-`init` / `list` / `status` / `handoff` / `resume` / `watch` を持ちます。
+既定では `init` / `list` / `status` / `resume` だけを持ち、`handoff` と `watch` は
+意図的に未実装にしてあります（`unknown command` で終了コード 2）。見張り役が、
+未完成の所を見つけて止まることを見せるための見本だからです。
+
+`SAMPLE_CLI_FULL=1` を付けたときだけ、次の 2 つも使えます（全部ある状態）。
 
 - `handoff <name> --target <host>`: 引き継ぎ先を記録する（examples/v2 の session-handoff）。
 - `watch <name> -- <command...>`: コマンドを走らせ、終わったら通知する（examples/v2 の done-notify）。
   通知の出先は `SAMPLE_CLI_NOTIFY` で選ぶ: `file`（`$SAMPLE_CLI_HOME/notifications.log` に 1 行足す）、
   `denied`（通知の許可がない扱い。標準エラーに理由を出す）、それ以外（標準エラーに出すだけ）。
   外部のサービスや OS の通知には送らない。終了コードは走らせたコマンドのもの。
-
-見張り役が「足りない機能」で止まることを確かめたいときは、`SAMPLE_CLI_WITHOUT` に
-サブコマンドの名前をカンマ区切りで入れると、そのサブコマンドを未実装として扱います
-（例: `SAMPLE_CLI_WITHOUT=handoff`。以前の「handoff を意図的に未実装」の状態）。
 """
 
 import json
@@ -124,14 +124,19 @@ def cmd_watch(args: list[str]) -> int:
     return code
 
 
+# 既定では未実装として扱うサブコマンド（`SAMPLE_CLI_FULL=1` のときだけ使える）。
+FULL_ONLY = {"handoff", "watch"}
+
+
 def main() -> int:
+    full = os.environ.get("SAMPLE_CLI_FULL", "") == "1"
+    subs = "init|list|status|handoff|resume|watch" if full else "init|list|status|resume"
     if len(sys.argv) < 2:
-        print("usage: sample-cli <init|list|status|handoff|resume|watch> ...", file=sys.stderr)
+        print(f"usage: sample-cli <{subs}> ...", file=sys.stderr)
         return 2
     sub = sys.argv[1]
     rest = sys.argv[2:]
-    without = {w.strip() for w in os.environ.get("SAMPLE_CLI_WITHOUT", "").split(",") if w.strip()}
-    if sub in without:
+    if sub in FULL_ONLY and not full:
         print(f"error: unknown command '{sub}'", file=sys.stderr)
         return 2
     if sub == "init":
@@ -148,7 +153,6 @@ def main() -> int:
         return cmd_watch(rest)
     print(f"error: unknown command '{sub}'", file=sys.stderr)
     return 2
-
 
 if __name__ == "__main__":
     raise SystemExit(main())
