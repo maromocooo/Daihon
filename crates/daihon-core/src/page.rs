@@ -211,6 +211,11 @@ fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+/// シナリオの行にペルソナを添えるか。台本のペルソナが 2 人以上のときだけ添え、1 人のときは添えない。
+fn show_personas(script: &Script) -> bool {
+    script.personas.len() >= 2
+}
+
 fn personas_text(ids: &[String]) -> String {
     ids.iter().map(|p| format!("@{p}")).collect::<Vec<_>>().join(" ")
 }
@@ -235,6 +240,25 @@ fn short_time(at: &str) -> String {
     }
 }
 
+/// 人の確認が落ちているか。
+fn human_failed(v: &ScenarioView) -> bool {
+    v.steps.iter().flat_map(|s| s.checks.iter()).any(|c| {
+        c.mode == Mode::Manual && c.status == CheckStatus::Failed && c.record.as_ref().is_some_and(|r| r.by == By::Human)
+    })
+}
+
+/// このシナリオを指す、未仕分けの詰まりの知らせがあるか。
+fn has_stuck(script: &Script, id: &str) -> bool {
+    crate::derive::untriaged_findings(script)
+        .into_iter()
+        .any(|f| f.kind == "stuck" && f.scenario.as_deref() == Some(id))
+}
+
+/// 先行調査の結果待ちか（人の確認も土台の確認も、まだできない）。
+fn waits_spike(v: &ScenarioView) -> bool {
+    v.blocked_by.iter().any(|d| matches!(d, Dependency::Spike(_)))
+}
+
 /// 状態のまとまり（状態ごとの並び）。
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Bucket {
@@ -249,10 +273,17 @@ enum Bucket {
 }
 
 impl Bucket {
-    fn of(s: Status) -> Bucket {
-        match s {
-            Status::Failed | Status::ReadyForManual => Bucket::Need,
-            Status::InProgress => Bucket::Work,
+    /// シナリオの状態のまとまり。「手が要る」は、人の確認待ち・人の確認が落ちた・
+    /// 詰まりの知らせ（未仕分けの `kind: stuck` の発見）が出たシナリオだけ。
+    /// 自動のチェックが落ちているだけのシナリオは修正ループが直せるので「作業中」に入れる。
+    fn of(script: &Script, v: &ScenarioView) -> Bucket {
+        if v.status != Status::Declined && has_stuck(script, &v.id) {
+            return Bucket::Need;
+        }
+        match v.status {
+            Status::ReadyForManual => Bucket::Need,
+            Status::Failed if human_failed(v) => Bucket::Need,
+            Status::Failed | Status::InProgress => Bucket::Work,
             Status::Passed => Bucket::Done,
             Status::Pending | Status::Undetailed | Status::Declined => Bucket::Todo,
         }
@@ -340,7 +371,7 @@ fn change_item(d: &DiffEntry, script: &Script) -> String {
             if let Some(p) = e.priority {
                 parts.push(p.to_string());
             }
-            if !e.personas.is_empty() {
+            if show_personas(script) && !e.personas.is_empty() {
                 parts.push(escape_html(&personas_text(&e.personas)));
             }
         }
@@ -603,7 +634,12 @@ fn collect_tasks(script: &Script, report: &StatusReport, token: Option<&str>) ->
                 }
                 let reason = rec.and_then(|r| r.evidence.summary.clone()).unwrap_or_default();
                 let mut body = op_exp_lines(&c.text);
-                body.push(format!("あなたが「{}」と記録しました。<b>作り直しを頼みますか？</b>", escape_html(or_none(&reason))));
+                if token.is_some() {
+                    body.push(format!("あなたが「{}」と記録しました。<b>作り直しを頼みますか？</b>", escape_html(or_none(&reason))));
+                } else {
+                    body.push(format!("あなたが「{}」と記録しました。", escape_html(or_none(&reason))));
+                    body.push("作り直しを頼むときは <code>daihon view --serve</code> のページで".into());
+                }
                 let mut t = Task::new(
                     "判断",
                     format!("「{}」の人の確認が落ちました", inline(&v.summary)),
@@ -693,8 +729,9 @@ fn collect_tasks(script: &Script, report: &StatusReport, token: Option<&str>) ->
         }
         approve.push(t);
     }
-    // 人の確認: 結果のない人の確認（人の確認待ちのシナリオ）と、土台の確認
-    for v in views.iter().filter(|v| v.status != Status::Declined) {
+    // 人の確認: 結果のない人の確認（人の確認待ちのシナリオ）と、土台の確認。
+    // 先行調査の結果待ちのシナリオのものは、まだできないので出さない（行に結果待ちと書くだけ）。
+    for v in views.iter().filter(|v| v.status != Status::Declined && !waits_spike(v)) {
         for c in v.steps.iter().flat_map(|s| s.checks.iter()) {
             let pending = matches!(c.status, CheckStatus::Pending | CheckStatus::Stale);
             if c.mode == Mode::Manual && pending && v.status == Status::ReadyForManual {
@@ -825,7 +862,7 @@ fn scenario_row(
     marks: &BTreeMap<String, &'static str>,
     token: Option<&str>,
 ) -> String {
-    let bucket = Bucket::of(v.status);
+    let bucket = Bucket::of(script, v);
     let prio = e.priority.map(|p| p.to_string());
     let mut h = String::new();
     let _ = writeln!(
@@ -843,7 +880,7 @@ fn scenario_row(
         let _ = write!(sub, "<span class=\"{cls}\">{p}</span> ");
     }
     sub.push_str(&escape_html(&e.id));
-    if !e.personas.is_empty() {
+    if show_personas(script) && !e.personas.is_empty() {
         let _ = write!(sub, " · {}", escape_html(&personas_text(&e.personas)));
     }
     let _ = write!(sub, " · {}", status_note(v));
@@ -1263,7 +1300,7 @@ pub fn render_page(script: &Script, base: Base<'_>, meta: &PageMeta<'_>) -> Stri
 
     let active: Vec<&ScenarioEntry> = script.active_scenarios().collect();
     let declined: Vec<&ScenarioEntry> = script.scenarios.iter().filter(|e| e.declined).collect();
-    let bucket_of = |e: &ScenarioEntry| views.get(e.id.as_str()).map_or(Bucket::Todo, |v| Bucket::of(v.status));
+    let bucket_of = |e: &ScenarioEntry| views.get(e.id.as_str()).map_or(Bucket::Todo, |v| Bucket::of(script, v));
     let count = |b: Bucket| active.iter().filter(|e| bucket_of(e) == b).count();
     let undetailed = active.iter().filter(|e| views.get(e.id.as_str()).is_some_and(|v| v.status == Status::Undetailed)).count();
     let tasks = collect_tasks(script, &report, token);
@@ -1454,7 +1491,7 @@ pub fn render_page(script: &Script, base: Base<'_>, meta: &PageMeta<'_>) -> Stri
             if let Some(p) = e.priority {
                 sub.push(p.to_string());
             }
-            if !e.personas.is_empty() {
+            if show_personas(script) && !e.personas.is_empty() {
                 sub.push(escape_html(&personas_text(&e.personas)));
             }
             let _ = writeln!(
@@ -1550,6 +1587,27 @@ mod tests {
         let sec = between(&html, "あなたがやること", "</section>");
         assert!(sec.contains("承認</span>") && sec.contains("@solo"));
         assert!(sec.contains("daihon approve persona solo"));
+    }
+
+    #[test]
+    fn scenario_rows_show_personas_only_when_there_are_two_or_more() {
+        let list = "## シナリオ\n- `a-b` [P1] @solo: 試す\n\n## 見送り\n- `c-d` [P2] @solo: 共有する\n  - reason: 使う人がいない\n";
+        let one = load(list);
+        let html = render_page(&one.script, Base::Script(&one.script), &meta());
+        let rows = between(&html, "<details class=\"sc\"", "<div class=\"card persona");
+        assert!(rows.contains("P1") && rows.contains("a-b") && rows.contains("c-d"));
+        assert!(!rows.contains("@solo"), "ペルソナが 1 人なのに行に添えられている");
+
+        let mut mem = MemSource::default();
+        mem.insert("daihon/spec.md", "---\ndaihon: 2\nproject: demo\n---\n\n## 目的\n- 試す\n");
+        for id in ["solo", "pair"] {
+            mem.insert(format!("daihon/personas/{id}.md"), format!("---\nid: {id}\nname: {id}\n---\n\n## 人物像\n作る人。\n"));
+        }
+        mem.insert("daihon/scenarios.md", list);
+        let two = Project::load(&mem).unwrap();
+        let html = render_page(&two.script, Base::Script(&two.script), &meta());
+        let rows = between(&html, "<details class=\"sc\"", "<div class=\"card persona");
+        assert!(rows.contains("@solo"), "ペルソナが 2 人なのに行に添えられていない");
     }
 
     #[test]
