@@ -389,3 +389,45 @@ fn scaffolds_for_init_and_v1_generation() {
     assert!(daihon_core::model::validate_str(&appended, None).is_ok(), "{appended}");
     assert!(append_v1_steps(&appended, &[]).is_err());
 }
+
+#[test]
+fn fix_queue_adds_once_lists_in_order_and_drops_when_checks_stop_failing() {
+    use daihon_core::{Enqueued, fix_queue};
+    let (tmp, mut p) = temp_v2();
+    let script_ev = |p: &Project, check: &str, code: i64| Evidence {
+        script: Some(p.script_path("session-start", check)),
+        exit_code: Some(code),
+        summary: (code != 0).then(|| "出力の行に demo がない".to_string()),
+        ..Default::default()
+    };
+    // 落ちていないチェックは入れられない。
+    assert!(p.enqueue_fix("session-start", &["s1-c2".into()], None).is_err());
+    let ev = script_ev(&p, "s1-c2", 1);
+    p.record_check("session-start", "s1-c2", CheckRecord::new(RecordState::Failed, By::Script).evidence(ev)).unwrap();
+    let first = p.enqueue_fix("session-start", &["s1-c2".into()], Some("2026-12-03T10:00:00+09:00".into())).unwrap();
+    assert!(matches!(first, Enqueued::Added { .. }), "{first:?}");
+    // 同じシナリオは 2 度入らない（入った日時はそのまま）。
+    let again = p.enqueue_fix("session-start", &["s1-c2".into()], Some("2026-12-03T11:00:00+09:00".into())).unwrap();
+    assert!(matches!(&again, Enqueued::Already { at, added_checks, .. } if at == "2026-12-03T10:00:00+09:00" && added_checks.is_empty()), "{again:?}");
+
+    let reread = Project::open(tmp.path()).unwrap();
+    assert_eq!(reread.report.errors(), 0, "{:#?}", reread.report.issues);
+    let q = fix_queue(&reread.script);
+    assert_eq!(q.len(), 1);
+    assert_eq!(q[0].scenario, "session-start");
+    assert_eq!(q[0].at, "2026-12-03T10:00:00+09:00");
+    assert_eq!(q[0].checks[0].id, "s1-c2");
+    assert_eq!(q[0].checks[0].reason, "出力の行に demo がない");
+    let html = daihon_core::render_page(&reread.script, daihon_core::Base::Script(&reread.script), &daihon_core::PageMeta::new("HEAD", "x"));
+    assert!(html.contains("修正ループの順番待ち <b>1</b> 件"));
+
+    // 見張りで通ると、順番待ちから消える（読み手にも、ファイルからも）。
+    let ev = script_ev(&p, "s1-c2", 0);
+    p.record_check("session-start", "s1-c2", CheckRecord::new(RecordState::Passed, By::Script).evidence(ev)).unwrap();
+    assert!(fix_queue(&p.script).is_empty());
+    assert_eq!(p.prune_fix_queue().unwrap(), vec!["session-start".to_string()]);
+    assert!(!tmp.path().join("daihon/state/fix-queue.json").exists());
+    let reread = Project::open(tmp.path()).unwrap();
+    let html = daihon_core::render_page(&reread.script, daihon_core::Base::Script(&reread.script), &daihon_core::PageMeta::new("HEAD", "x"));
+    assert!(!html.contains("順番待ち"));
+}

@@ -203,6 +203,7 @@ daihon validate examples/scenarios/01-rio-herdr-cross-machine.md
       spikes/<spike-id>.json         先行調査の結果
       approvals.json                 ペルソナの承認
       findings/<finding-id>.json     Kantoku（Yakusha を含む）から Sakka への発見
+      fix-queue.json                 修正ループの順番待ち（なければ空）
       scripts/<scenario-id>/<check-id>.sh   初回の検証で作った再実行用スクリプト
 ```
 
@@ -263,6 +264,7 @@ v2 の `state/` の場所は常に `<台本ディレクトリ>/state/` で、設
 | `state/spikes/<id>.json` | Kantoku、人（`daihon check`） | 全員（Yakusha を除く） | |
 | `state/approvals.json` | 人だけ（`daihon approve`、または Kantoku の画面でオーナーが承認した操作） | Kantoku、Sakka | |
 | `state/findings/<id>.json` | Kantoku（Yakusha モードを含む） | Sakka | |
+| `state/fix-queue.json` | Kantoku（修正ループ） | Kantoku、`daihon view` | 空になったら消す |
 | `state/scripts/**` | Kantoku | Kantoku | |
 | `.daihon/`（実行時） | Kantoku、`daihon` コマンド | Kantoku | git に入れない |
 
@@ -994,6 +996,24 @@ set -euo pipefail
 - 落ちる前（`77` を含む）に、理由を標準エラーに 1 行出すことを勧める（例: `echo "skip: 実機のキーボードが要る" >&2; exit 77`）。
 - 一時ディレクトリを使って後片づけをし、リポジトリを汚さない。台本ディレクトリには書かない。
 - 実行権限を付ける。公開リポジトリに置くので、鍵・トークン・実在のホスト名・個人の情報を書かない（要るものは環境変数で受け取る）。
+
+### 18.7 `state/fix-queue.json`（修正ループの順番待ち）
+
+修正ループの最後の台本全体の見張り直しで、修正ループの前から落ちていた自動のチェックが見つかると、Kantoku がそのシナリオをここに入れます。シナリオを指定しない次の修正ループは、一番古いものから選びます。
+
+```json
+{
+  "daihon": 2,
+  "entries": [
+    { "scenario": "session-start", "checks": ["s1-c2"], "at": "2026-12-03T14:07:10+09:00" }
+  ]
+}
+```
+
+- `entries` は入った順。`checks` は入れたときに落ちていた自動のチェック、`at` は入った日時（RFC 3339）。
+- 同じシナリオは 2 度入れない（落ちたチェックが増えたら `checks` に足し、`at` はそのまま）。
+- 入れたチェックがどれも落ちていなくなる（見張りで通る、定義が変わって記録が古くなる、シナリオを見送る、一覧から消える）と、そのシナリオは順番待ちから外れる。読み手は今の状態からそう扱い、Kantoku は次に書くときにファイルから消す。タスクを作っただけでは外れない。
+- 空になったらファイルを消す。`daihon view` の進み具合の欄は、1 件以上あるときだけ件数を出す。
 
 ## 19. 状態の導出
 

@@ -366,6 +366,8 @@ pub struct State {
     pub approvals: Approvals,
     /// id の順。
     pub findings: Vec<Finding>,
+    /// 修正ループの順番待ち（`state/fix-queue.json`。なければ空）。
+    pub fix_queue: crate::fix_queue::FixQueue,
 }
 
 /// 状態の JSON を 18.1 の形（インデント 2、末尾に改行）で書き出す。

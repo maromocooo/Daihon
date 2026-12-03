@@ -1,13 +1,22 @@
 #!/usr/bin/env python3
-"""試験台ミニ CLI（段階4・5 検証用）.
+"""試験台ミニ CLI（段階4・5 検証用・Daihon v2 の見本 examples/v2 の試験台）.
 
-初期状態では Step 2 の `handoff` サブコマンドを意図的に未実装にしてあります。
-見張り役が Step 1 を通し Step 2 で停止すること、さらに `handoff` を足すと
-全ステップ通過することをテストするために使います。
+`init` / `list` / `status` / `handoff` / `resume` / `watch` を持ちます。
+
+- `handoff <name> --target <host>`: 引き継ぎ先を記録する（examples/v2 の session-handoff）。
+- `watch <name> -- <command...>`: コマンドを走らせ、終わったら通知する（examples/v2 の done-notify）。
+  通知の出先は `SAMPLE_CLI_NOTIFY` で選ぶ: `file`（`$SAMPLE_CLI_HOME/notifications.log` に 1 行足す）、
+  `denied`（通知の許可がない扱い。標準エラーに理由を出す）、それ以外（標準エラーに出すだけ）。
+  外部のサービスや OS の通知には送らない。終了コードは走らせたコマンドのもの。
+
+見張り役が「足りない機能」で止まることを確かめたいときは、`SAMPLE_CLI_WITHOUT` に
+サブコマンドの名前をカンマ区切りで入れると、そのサブコマンドを未実装として扱います
+（例: `SAMPLE_CLI_WITHOUT=handoff`。以前の「handoff を意図的に未実装」の状態）。
 """
 
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -68,20 +77,75 @@ def cmd_resume(args: list[str]) -> int:
     return 0
 
 
+def cmd_handoff(args: list[str]) -> int:
+    if len(args) != 3 or args[1] != "--target" or not args[2]:
+        print("usage: sample-cli handoff <name> --target <host>", file=sys.stderr)
+        return 2
+    name, target = args[0], args[2]
+    path = session_file(name)
+    if not path.exists():
+        print(f"session not found: {name}", file=sys.stderr)
+        return 1
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["target"] = target
+    data["status"] = "handed_off"
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    print(f"handed off: {name} -> {target}")
+    return 0
+
+
+def notify(message: str) -> None:
+    mode = os.environ.get("SAMPLE_CLI_NOTIFY", "")
+    if mode == "denied":
+        print(f"通知の許可がありません（{message}）", file=sys.stderr)
+        return
+    if mode == "file":
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        with (STATE_DIR / "notifications.log").open("a", encoding="utf-8") as f:
+            f.write(message + "\n")
+        return
+    print(f"通知: {message}", file=sys.stderr)
+
+
+def cmd_watch(args: list[str]) -> int:
+    if len(args) < 3 or args[1] != "--":
+        print("usage: sample-cli watch <name> -- <command...>", file=sys.stderr)
+        return 2
+    name, command = args[0], args[2:]
+    try:
+        code = subprocess.call(command)
+    except OSError as e:
+        print(f"cannot run {command[0]}: {e}", file=sys.stderr)
+        code = 127
+    if code == 0:
+        notify(f"{name} が終わりました")
+    else:
+        notify(f"{name} が失敗しました（終了コード {code}）")
+    return code
+
+
 def main() -> int:
     if len(sys.argv) < 2:
-        print("usage: sample-cli <init|list|status|resume> ...", file=sys.stderr)
+        print("usage: sample-cli <init|list|status|handoff|resume|watch> ...", file=sys.stderr)
         return 2
     sub = sys.argv[1]
     rest = sys.argv[2:]
+    without = {w.strip() for w in os.environ.get("SAMPLE_CLI_WITHOUT", "").split(",") if w.strip()}
+    if sub in without:
+        print(f"error: unknown command '{sub}'", file=sys.stderr)
+        return 2
     if sub == "init":
         return cmd_init(rest)
     if sub == "list":
         return cmd_list(rest)
     if sub == "status":
         return cmd_status(rest)
+    if sub == "handoff":
+        return cmd_handoff(rest)
     if sub == "resume":
         return cmd_resume(rest)
+    if sub == "watch":
+        return cmd_watch(rest)
     print(f"error: unknown command '{sub}'", file=sys.stderr)
     return 2
 
