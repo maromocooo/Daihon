@@ -1417,6 +1417,11 @@ pub fn render_page(script: &Script, base: Base<'_>, meta: &PageMeta<'_>) -> Stri
         let extra = if b == Bucket::Todo && undetailed > 0 { format!("（うち詳細なし {undetailed}）") } else { String::new() };
         let _ = writeln!(h, "<span><i style=\"background:{}\"></i>{} <b>{}</b>{extra}</span>", b.color(), b.label(), count(b));
     }
+    // 修正ループの順番待ち（空なら何も出さない）。
+    let queued = crate::fix_queue::fix_queue(script).len();
+    if queued > 0 {
+        let _ = writeln!(h, "<span class=\"queue\" title=\"kantoku fix --queue で見られます\">修正ループの順番待ち <b>{queued}</b> 件</span>");
+    }
     let _ = writeln!(h, "<span style=\"margin-left:auto\">見送り {} 本</span>", declined.len());
     h.push_str("</div>\n</div>\n");
 

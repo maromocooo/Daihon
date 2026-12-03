@@ -297,6 +297,79 @@ impl Project {
         Ok(rel)
     }
 
+    /// シナリオを修正ループの順番待ちに入れる（Kantoku だけが使う）。`checks` は
+    /// 修正ループの前から落ちていた自動のチェック。いま落ちていないものは入れない。
+    /// 同じシナリオは 2 度入らない（チェックが増えたら足し、入った日時はそのまま）。
+    /// 書く前に、もう有効でない件（どのチェックも落ちていない）を落とす。
+    pub fn enqueue_fix(&mut self, scenario: &str, checks: &[String], at: Option<String>) -> CoreResult<crate::fix_queue::Enqueued> {
+        use crate::fix_queue::{Enqueued, FixQueueEntry, failing_auto_checks, pruned};
+        self.require_v2("修正ループの順番待ち")?;
+        self.require_root()?;
+        self.active_entry(scenario)?;
+        let failing: Vec<String> = failing_auto_checks(&self.script, scenario).into_iter().map(|(id, _)| id).collect();
+        let checks: Vec<String> = failing.iter().filter(|id| checks.contains(id)).cloned().collect();
+        if checks.is_empty() {
+            return Err(invalid(format!("`{scenario}` に、順番待ちに入れる落ちた自動のチェックがありません")));
+        }
+        let mut q = pruned(&self.script);
+        let outcome = match q.entries.iter_mut().find(|e| e.scenario == scenario) {
+            Some(e) => {
+                let added: Vec<String> = checks.iter().filter(|c| !e.checks.contains(c)).cloned().collect();
+                e.checks.extend(added.iter().cloned());
+                Enqueued::Already { scenario: scenario.to_string(), checks: e.checks.clone(), at: e.at.clone(), added_checks: added }
+            }
+            None => {
+                let at = at.unwrap_or_else(now_rfc3339);
+                if !is_rfc3339(&at) {
+                    return Err(invalid(format!("入った日時 `{at}` が RFC 3339 ではありません")));
+                }
+                q.entries.push(FixQueueEntry { scenario: scenario.to_string(), checks: checks.clone(), at: at.clone(), extra: Map::new() });
+                Enqueued::Added { scenario: scenario.to_string(), checks, at }
+            }
+        };
+        self.write_fix_queue(q)?;
+        Ok(outcome)
+    }
+
+    /// 修正ループの順番待ちから、もう有効でない件（入れたチェックがどれも落ちていない、
+    /// 見送った、一覧にない）を落とす（Kantoku だけが使う）。中身が変わったときだけ書く。
+    /// 戻り値は順番待ちから消えたシナリオ。
+    pub fn prune_fix_queue(&mut self) -> CoreResult<Vec<String>> {
+        if self.script.version != Version::V2 || self.root.as_os_str().is_empty() {
+            return Ok(Vec::new());
+        }
+        let q = crate::fix_queue::pruned(&self.script);
+        if q == self.script.state.fix_queue {
+            return Ok(Vec::new());
+        }
+        let removed: Vec<String> = self
+            .script
+            .state
+            .fix_queue
+            .entries
+            .iter()
+            .filter(|e| !q.entries.iter().any(|k| k.scenario == e.scenario))
+            .map(|e| e.scenario.clone())
+            .collect();
+        self.write_fix_queue(q)?;
+        Ok(removed)
+    }
+
+    /// 順番待ちを書く。空ならファイルを消す（空のときは何も出さない）。
+    fn write_fix_queue(&mut self, q: crate::fix_queue::FixQueue) -> CoreResult<()> {
+        let rel = format!("{}/fix-queue.json", self.script.state_dir());
+        let path = self.abs(&rel);
+        if q.entries.is_empty() {
+            if path.exists() {
+                std::fs::remove_file(&path).map_err(|e| io(e, &rel))?;
+            }
+        } else {
+            atomic_write(&path, &to_json_string(&q)).map_err(|e| io(e, &rel))?;
+        }
+        self.script.state.fix_queue = q;
+        Ok(())
+    }
+
     /// 通し稽古を記録する。`persona_hash`・`purpose_hash` が空なら今の中身から計算する。
     pub fn add_rehearsal(&mut self, scenario: &str, mut rehearsal: Rehearsal) -> CoreResult<()> {
         self.require_v2("通し稽古")?;
