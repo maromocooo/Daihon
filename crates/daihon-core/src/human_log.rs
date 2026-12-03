@@ -24,6 +24,10 @@ use crate::common::sha256_tagged;
 /// エージェント（人でない書き手）のプロセスに付く目印の環境変数。空でなければ目印あり。
 pub const AGENT_MARK_ENV: &str = "DAIHON_AGENT";
 
+/// 人の記録を断るときの文に必ず入れる決まり（`daihon check`・`daihon approve`・ページの記録のどれでも）。
+/// Kantoku が開発役に渡すタスクにも同じ文を書く。
+pub const HUMAN_CHECK_RULE: &str = "人の確認は人が行う決まり。回避せず、詰まりとして報告する。";
+
 /// 人の記録の控えのファイル（git の管理フォルダからの相対パス）。
 pub const HUMAN_LOG_NAME: &str = "daihon/human-records.log";
 
@@ -36,7 +40,7 @@ pub fn agent_mark() -> Option<String> {
 pub fn agent_refusal(what: &str, mark: &str) -> String {
     format!(
         "{what}は記録しませんでした: 開発役（エージェント）からは人の記録はできません（環境変数 {AGENT_MARK_ENV}={mark} が付いています）。\
-         人の確認と承認は、人が自分の端末で daihon check・daihon approve か、ページのボタンで付けます"
+         人の確認と承認は、人が自分の端末で daihon check・daihon approve か、ページのボタンで付けます。{HUMAN_CHECK_RULE}"
     )
 }
 
@@ -165,5 +169,6 @@ mod tests {
         let msg = agent_refusal("チェックの結果", "kantoku-developer");
         assert!(msg.contains("開発役"));
         assert!(msg.contains(AGENT_MARK_ENV));
+        assert!(msg.contains("人の確認は人が行う決まり。回避せず、詰まりとして報告する"));
     }
 }
