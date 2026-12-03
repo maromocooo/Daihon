@@ -121,8 +121,26 @@ impl Project {
         Ok(())
     }
 
+    /// 書き込む前のシナリオの状態。ディスクから読み直す（読み込んだあとにほかの書き手、
+    /// たとえば見張りのあいだに人が打った `daihon check` が付けた記録を消さないため）。
+    /// 読めないときは読み込んだときの中身を使う。
     fn scenario_state(&self, scenario: &str) -> ScenarioState {
-        self.script.state.scenarios.get(scenario).cloned().unwrap_or_else(|| ScenarioState::new(scenario))
+        let cached = || self.script.state.scenarios.get(scenario).cloned().unwrap_or_else(|| ScenarioState::new(scenario));
+        if self.root.as_os_str().is_empty() || self.script.version != Version::V2 {
+            return cached();
+        }
+        let path = self.abs(&self.scenario_state_rel(scenario));
+        match std::fs::read_to_string(&path) {
+            Ok(text) => match serde_json::from_str::<ScenarioState>(&text) {
+                Ok(st) if st.scenario == scenario => st,
+                _ => cached(),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // ファイルがない（まだ記録がない）。読み込んだときに中身があったならそれを使う。
+                cached()
+            }
+            Err(_) => cached(),
+        }
     }
 
     /// チェックの結果を記録する。v2 では `state/scenarios/<id>.json`、v1 では本文に書き戻す。
