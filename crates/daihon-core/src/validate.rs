@@ -113,6 +113,18 @@ pub(crate) fn validate_v2(script: &Script) -> Vec<Issue> {
                     }
                 }
             }
+            // 補助行 `title:`（15.6）: 人の確認に見出しが無ければ警告（ページは covers の最初の要件の文を見出しに使う）。
+            for c in e.checks().filter(|c| c.mode == Mode::Manual && c.title.is_none()) {
+                out.push(Issue::new(
+                    "V2-CHECK-TITLE",
+                    Some(&d.path),
+                    Some(c.line),
+                    format!(
+                        "`{}` の人の確認 `{}` に見出し（`title:`）がありません（ページでは covers の最初の要件の文を見出しに使います）",
+                        e.id, c.id
+                    ),
+                ));
+            }
             // 補助行 `spike:`（15.6）: manual のチェックにだけ、存在する先行調査を指して書ける。
             for c in e.checks().filter(|c| !c.spikes.is_empty()) {
                 let line = Some(if c.spike_line > 0 { c.spike_line } else { c.line });

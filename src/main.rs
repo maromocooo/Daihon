@@ -549,6 +549,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     unmet,
                     r#box: box_path,
                 };
+                // 状態のファイルを書く瞬間だけロックを取り、取れてから読み直して書く（見張りが動いていても断らない）
+                let root = project.root.clone();
+                let _lock = daihon_core::statelock::lock_state(&root, daihon_core::statelock::STATE_LOCK_WAIT)
+                    .map_err(|m| anyhow::anyhow!(m))?;
+                project.reload()?;
                 println!("{}", v2cmd::run_check(&mut project, &args)?);
                 return Ok(ExitCode::SUCCESS);
             }
@@ -587,6 +592,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 }
                 let mut project = v2cmd::open_if_v2(&workdir)
                     .ok_or_else(|| anyhow::anyhow!("ペルソナの承認は v2 の台本だけで使えます"))?;
+                let root = project.root.clone();
+                let _lock = daihon_core::statelock::lock_state(&root, daihon_core::statelock::STATE_LOCK_WAIT)
+                    .map_err(|m| anyhow::anyhow!(m))?;
+                project.reload()?;
                 project.approve_persona(&id, &by, None)?;
                 println!("ペルソナ `{id}` を承認しました（中身が変わったら未承認に戻ります）");
                 Ok(ExitCode::SUCCESS)

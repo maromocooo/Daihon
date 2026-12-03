@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use serde_json::Value;
 
 use crate::common::{
-    ArrowError, check_def_hash, is_date, is_kebab_id, is_local_id, join_rel, persona_hash, spike_def_hash, split_arrow,
+    ArrowError, check_def_hash, check_def_hash_with, is_date, is_kebab_id, is_local_id, join_rel, persona_hash, spike_def_hash, split_arrow,
     strip_code_spans,
 };
 use crate::config::CoreConfig;
@@ -30,6 +30,9 @@ pub const RISK_FLAGS: &[&str] = &[
 ];
 
 /// 人が要る理由（15.6）。
+/// 人の確認の補助行 `steps:` に書けるすることの数の上限（15.6）。
+pub const MAX_CHECK_STEPS: usize = 3;
+
 pub const HUMAN_REASONS: &[&str] = &["physical-input", "os-dialog", "feel", "visual"];
 
 /// ペルソナの必須の見出し（13 章）。
@@ -646,6 +649,9 @@ pub(crate) fn parse_check_line(line: &str, no: usize, p: Option<&str>, issues: &
         covers: Vec::new(),
         spikes: Vec::new(),
         spike_line: 0,
+        title: None,
+        steps: Vec::new(),
+        ok: None,
         line: no,
         def_hash,
     })
@@ -783,8 +789,39 @@ pub(crate) fn parse_detail(text: &str, rel: &str, stem: &str, issues: &mut Vec<I
                             (None, _) => issues.push(Issue::new("V2-CHECK-SPIKE", p, Some(no), "`spike:` の前にチェックがありません")),
                             (_, Err(())) => issues.push(Issue::new("V2-CHECK-SPIKE", p, Some(no), "`spike:` の値が空、または空の要素があります")),
                         },
+                        // 補助行 `title:`（15.6）: 人が読むための短い見出し。どのチェックにも書ける。
+                        Some(("title", value)) => match step.checks.last_mut() {
+                            Some(check) if !value.is_empty() => check.title = Some(value.to_string()),
+                            Some(check) => issues.push(Issue::new("V2-CHECK-STEPS", p, Some(no), format!("チェック `{}` の `title:` の値が空です", check.id))),
+                            None => issues.push(Issue::new("V2-CHECK-STEPS", p, Some(no), "`title:` の前にチェックがありません")),
+                        },
+                        // 補助行 `steps:`・`ok:`（15.6）: 人の確認にだけ書ける。自動の確認に書くとエラー。
+                        Some((key @ ("steps" | "ok"), value)) => match step.checks.last_mut() {
+                            None => issues.push(Issue::new("V2-CHECK-STEPS", p, Some(no), format!("`{key}:` の前にチェックがありません"))),
+                            Some(check) if check.mode != Mode::Manual => issues.push(Issue::new(
+                                "V2-CHECK-STEPS",
+                                p,
+                                Some(no),
+                                format!(
+                                    "自動の確認 `{}` に `{key}:` は書けません（すること `steps:` と こうなれば OK `ok:` は人の確認にだけ書く。自動の確認に書けるのは見出し `title:` だけ）",
+                                    check.id
+                                ),
+                            )),
+                            Some(check) if key == "steps" => match split_list(value) {
+                                Ok(items) if items.len() <= MAX_CHECK_STEPS => check.steps = items,
+                                Ok(items) => issues.push(Issue::new(
+                                    "V2-CHECK-STEPS",
+                                    p,
+                                    Some(no),
+                                    format!("人の確認 `{}` の `steps:` が {} 手あります（{MAX_CHECK_STEPS} 手までにする）", check.id, items.len()),
+                                )),
+                                Err(()) => issues.push(Issue::new("V2-CHECK-STEPS", p, Some(no), format!("人の確認 `{}` の `steps:` の値が空、または空の要素があります", check.id))),
+                            },
+                            Some(check) if !value.is_empty() => check.ok = Some(value.to_string()),
+                            Some(check) => issues.push(Issue::new("V2-CHECK-STEPS", p, Some(no), format!("人の確認 `{}` の `ok:` の値が空です", check.id))),
+                        },
                         Some(("reason", _)) => issues.push(Issue::new("V2-DETAIL-STEP", p, Some(no), "v2 では `reason:` を書きません（理由は state/ に記録する）")),
-                        Some((key, _)) => issues.push(Issue::new("V2-CHECK-COVERS", p, Some(no), format!("チェックの補助行は `covers:` と `spike:` だけです（実際: `{key}`）"))),
+                        Some((key, _)) => issues.push(Issue::new("V2-CHECK-COVERS", p, Some(no), format!("チェックの補助行は `covers:`・`spike:`・`title:`・`steps:`・`ok:` だけです（実際: `{key}`）"))),
                         None => issues.push(Issue::new("V2-DETAIL-STEP", p, Some(no), format!("ステップの中に解釈できない行があります: {line}"))),
                     }
                     continue;
@@ -797,6 +834,12 @@ pub(crate) fn parse_detail(text: &str, rel: &str, stem: &str, issues: &mut Vec<I
                     issues.push(Issue::new("V2-DETAIL-STEP", p, Some(no), "v2 ではステップの状態の行を書きません（状態は state/ に記録する）"));
                 } else {
                     issues.push(Issue::new("V2-DETAIL-STEP", p, Some(no), format!("ステップの中に解釈できない行があります: {line}")));
+                }
+            }
+            // 人の確認の すること・こうなれば OK は定義ハッシュに入る（11.7）。補助行を読み終えてから計算し直す。
+            for c in steps.iter_mut().flat_map(|s| s.checks.iter_mut()) {
+                if c.mode == Mode::Manual && (!c.steps.is_empty() || c.ok.is_some()) {
+                    c.def_hash = check_def_hash_with(c.mode, &c.reasons, c.foundation, &c.operation, &c.expect, &c.steps, c.ok.as_deref());
                 }
             }
             if steps.is_empty() {

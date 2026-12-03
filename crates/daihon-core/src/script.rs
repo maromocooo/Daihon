@@ -255,6 +255,15 @@ pub struct Check {
     /// 補助行 `spike:` の行番号（無ければ 0）。
     #[serde(skip)]
     pub spike_line: usize,
+    /// 補助行 `title:`。人が読むための短い見出し（15.6）。見た目だけなので定義ハッシュには入らない。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// 補助行 `steps:`。人の確認ですること（3 手まで、15.6）。人の確認では定義ハッシュに入る。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<String>,
+    /// 補助行 `ok:`。人の確認の、こうなれば OK（1 行、15.6）。人の確認では定義ハッシュに入る。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ok: Option<String>,
     pub line: usize,
     /// 定義ハッシュ（11.7）。
     pub def_hash: String,

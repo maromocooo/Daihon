@@ -75,6 +75,14 @@ v1 scripts (`scenarios/*.md`) keep working without migration: `validate`, `statu
 | `daihon tui` | Browse the script and progress; record `[manual]` checks (v1 and v2) |
 | `daihon init-integration <agy\|codex\|claude> [--no-rules]` | Install the skill and always-on rule for coding agents (no lifecycle hooks) |
 
+## The lock held while writing state files
+
+`daihon check`, `daihon approve persona` and the record buttons of `daihon view --serve` take an OS file lock (an exclusive `flock`, `LOCK_EX`) on `.daihon/state.lock` at the repository root only for the moment they write state files. If someone else holds it they wait a little and then write; if it is still held after 5 seconds they refuse and leave the state as it is (the page's buttons get a 503 and a JSON reason). It is separate from Kantoku's watch lock, so recording is not refused while a watch runs.
+
+To take the same lock from another tool, take an exclusive `flock` on the same file (for example `perl -MFcntl=:flock -e 'open my $f, ">>", ".daihon/state.lock" or die; flock($f, LOCK_EX) or die; sleep 2'`).
+
+When a human record (a manual check result or a persona approval) is made while Kantoku's watch or fix loop is running in the same repository, it is noted in `daihon/agent-time-records.jsonl` inside the git directory, and `daihon view` marks that record in "changes since you last looked" (a running watch holds `.kantoku/watch/watch.lock`; a running fix loop holds `.kantoku/fix/running.lock`).
+
 ## Commands that moved
 
 Older versions of Daihon also registered scenarios, watched, ran fix loops and sent notifications. Those moved; the old names still run and print the replacement:

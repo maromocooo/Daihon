@@ -241,6 +241,9 @@ pub fn parse_v1_file(text: &str, rel: &str, issues: &mut Vec<Issue>) -> Option<L
                 covers: Vec::new(),
                 spikes: Vec::new(),
                 spike_line: 0,
+                title: None,
+                steps: Vec::new(),
+                ok: None,
                 line: no,
                 def_hash,
             });

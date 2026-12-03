@@ -12,8 +12,13 @@
 //!
 //! ページは 1 枚で完結する（CSS とスクリプトは埋め込み、外部の URL を読み込まない）。
 //! - 書き出したページ（合言葉なし）には記録のボタンが無く、記録のコマンド（`daihon approve persona …`・`daihon check …`）を添える
-//! - `--serve` で出すページ（合言葉あり）には、承認と人の確認を記録するボタンを付ける。送り先は同じサーバの `/record` で、
-//!   受け付けるのは [`crate::viewserve`]（合言葉の確かめと状態の書き込み）
+//! - `--serve` で出すページ（合言葉あり）には、承認と人の確認を記録するボタンを付ける。フォームは使わず、ページの中の
+//!   スクリプトがボタンの `data-*` と合言葉（`<body data-token>`）を同じサーバの `/record` へ裏で送り、ページは切り替えない。
+//!   うまくいけばその場でカードを消して件数を直し、結果は右上の知らせ（`role="status"`）に出す。
+//!   受け付けるのは [`crate::viewserve`]（合言葉の確かめと状態の書き込み。応答は短い JSON）
+//! - 人の確認と判断のカードは要点だけ（見出し・すること・こうなれば OK、判断なら何が起きたか・決めてほしいこと）を出し、
+//!   確認の ID・コマンドの全文・原文は閉じた「くわしく」の中にだけ出す。シナリオの行の中は要件ごとに状態と確認の数を出し、
+//!   確認の ID と手順の全文は「手順を見る」の中にだけ出す
 //!
 //! `daihon view` と Kantoku のアプリの両方から [`build_page`]・[`render_page`]・[`page_from_root`] を呼ぶ。
 
@@ -31,6 +36,7 @@ use crate::diff::{DiffEntry, DiffKind, diff};
 use crate::project::{CoreError, CoreResult, Project};
 use crate::script::{Dependency, Mode, Persona, ScenarioEntry, Script, Version};
 use crate::state::{By, Record, RecordState};
+use crate::statelock::{AgentTimeRecord, agent_time_records};
 use crate::visit::{DEFAULT_VISIT_GAP, VisitBase, remembered_snapshots, take_visit};
 
 /// 比べる版を省いたときの既定（見た回を記録しないとき）。
@@ -61,11 +67,13 @@ pub struct PageMeta<'a> {
     pub token: Option<&'a str>,
     /// 承認したときのペルソナのファイル（ペルソナ ID → 中身）。書き換わったペルソナの、変わった見出しに印を付けるのに使う。
     pub approved_personas: BTreeMap<String, String>,
+    /// エージェント（Kantoku の見張り・修正ループ）が動いていたあいだに付いた人の記録の控え（[`crate::statelock`]）。
+    pub agent_times: Vec<AgentTimeRecord>,
 }
 
 impl<'a> PageMeta<'a> {
     pub fn new(since: &'a str, generated_at: &'a str) -> Self {
-        Self { since, generated_at, token: None, approved_personas: BTreeMap::new() }
+        Self { since, generated_at, token: None, approved_personas: BTreeMap::new(), agent_times: Vec::new() }
     }
 }
 
@@ -134,6 +142,7 @@ pub fn build_page(root: &Path, opts: &PageOptions) -> CoreResult<String> {
     let mut meta = PageMeta::new(&rev_owned, &generated_at);
     meta.token = opts.token.as_deref();
     meta.approved_personas = approved;
+    meta.agent_times = agent_time_records(root);
 
     if let Some(rev) = &opts.since {
         let base = Project::at_git_rev(root, rev, &dir)?;
@@ -269,8 +278,10 @@ enum Bucket {
     Need,
     /// 作業中
     Work,
-    /// まだ（未検証・詳細なし）
-    Todo,
+    /// まだ確かめていない（未検証）
+    Pending,
+    /// 詳細なし（一覧に 1 行だけで、詳細のファイルがまだ無い）
+    Undetailed,
     /// 通った
     Done,
 }
@@ -288,14 +299,16 @@ impl Bucket {
             Status::Failed if human_failed(v) => Bucket::Need,
             Status::Failed | Status::InProgress => Bucket::Work,
             Status::Passed => Bucket::Done,
-            Status::Pending | Status::Undetailed | Status::Declined => Bucket::Todo,
+            Status::Undetailed => Bucket::Undetailed,
+            Status::Pending | Status::Declined => Bucket::Pending,
         }
     }
     fn key(self) -> &'static str {
         match self {
             Bucket::Need => "need",
             Bucket::Work => "work",
-            Bucket::Todo => "todo",
+            Bucket::Pending => "pending",
+            Bucket::Undetailed => "undetailed",
             Bucket::Done => "done",
         }
     }
@@ -303,15 +316,25 @@ impl Bucket {
         match self {
             Bucket::Need => "手が要る",
             Bucket::Work => "作業中",
-            Bucket::Todo => "まだ",
+            Bucket::Pending => "まだ確かめていない",
+            Bucket::Undetailed => "詳細なし",
             Bucket::Done => "通った",
+        }
+    }
+    /// 進み具合のバーの塗り。
+    fn fill(self) -> &'static str {
+        match self {
+            Bucket::Pending => "#d9d6cc",
+            Bucket::Undetailed => "repeating-linear-gradient(45deg,#e7e5df 0 4px,#f3f2ee 4px 8px)",
+            b => b.color(),
         }
     }
     fn color(self) -> &'static str {
         match self {
             Bucket::Need => "var(--accent)",
             Bucket::Work => "var(--work)",
-            Bucket::Todo => "#b8b5aa",
+            Bucket::Pending => "#b8b5aa",
+            Bucket::Undetailed => "#d9d6cc",
             Bucket::Done => "var(--ok)",
         }
     }
@@ -467,17 +490,111 @@ fn state_changes<'a>(base: &Script, cur: &'a Script) -> Vec<StateChange<'a>> {
     out
 }
 
-fn state_change_item(c: &StateChange<'_>, script: &Script) -> String {
+/// 記録の日時（`12/4 09:05`。時は 2 桁）。読めなければそのまま。
+fn record_time(at: &str) -> String {
+    match chrono::DateTime::parse_from_rfc3339(at) {
+        Ok(t) => t.format("%-m/%-d %H:%M").to_string(),
+        Err(_) => at.to_string(),
+    }
+}
+
+/// エージェントが動いていたあいだに付いた人の記録なら、その印（HTML。無ければ空）。
+fn agent_mark(times: &[AgentTimeRecord], kind: &str, scenario: Option<&str>, check: Option<&str>, persona: Option<&str>, at: &str) -> String {
+    times
+        .iter()
+        .find(|t| t.kind == kind && t.scenario.as_deref() == scenario && t.check.as_deref() == check && t.persona.as_deref() == persona && t.at == at)
+        .map(|t| format!(" · <span class=\"agent-mark\">エージェントが動いていたあいだに付いた（{}）</span>", escape_html(&t.agent)))
+        .unwrap_or_default()
+}
+
+/// 人の記録であることと、付いた時刻（と、エージェントが動いていたあいだなら印）。
+fn human_note(times: &[AgentTimeRecord], kind: &str, scenario: Option<&str>, check: Option<&str>, persona: Option<&str>, at: Option<&str>, verb: &str) -> String {
+    let at = at.unwrap_or("");
+    format!("人の記録 · あなたが{verb} · {}{}", escape_html(&record_time(at)), agent_mark(times, kind, scenario, check, persona, at))
+}
+
+/// 前回見たときから付いた人の記録（落ちた確認は [`StateChange::CheckFailed`] の 1 件に添えるので、ここには入れない）。
+enum HumanChange<'a> {
+    Check { scenario: &'a str, check: &'a str, foundation: bool, record: &'a Record },
+    Approve { persona: &'a str, at: &'a str },
+}
+
+fn human_changes<'a>(base: &Script, cur: &'a Script) -> Vec<HumanChange<'a>> {
+    let mut out = Vec::new();
+    for e in cur.active_scenarios() {
+        let Some(st) = cur.state.scenarios.get(&e.id) else { continue };
+        let old = base.state.scenarios.get(&e.id);
+        for (cid, entry) in &st.checks {
+            let old_entry = old.and_then(|o| o.checks.get(cid));
+            for (foundation, rec, old_rec) in [
+                (false, entry.result.as_ref(), old_entry.and_then(|o| o.result.as_ref())),
+                (true, entry.foundation.as_ref(), old_entry.and_then(|o| o.foundation.as_ref())),
+            ] {
+                if let Some(r) = rec
+                    && r.by == By::Human
+                    && r.state != RecordState::Failed
+                    && old_rec != Some(r)
+                {
+                    out.push(HumanChange::Check { scenario: &e.id, check: cid, foundation, record: r });
+                }
+            }
+        }
+    }
+    for (id, a) in &cur.state.approvals.personas {
+        let old = base.state.approvals.personas.get(id);
+        if old.is_none_or(|o| o.at != a.at || o.hash != a.hash) {
+            out.push(HumanChange::Approve { persona: id, at: &a.at });
+        }
+    }
+    out
+}
+
+fn human_change_item(c: &HumanChange<'_>, script: &Script, times: &[AgentTimeRecord]) -> String {
+    match c {
+        HumanChange::Check { scenario, check, foundation, record } => {
+            let desc = script.scenario(scenario).map(|e| inline(&e.summary)).unwrap_or_else(|| escape_html(scenario));
+            let text = script.scenario(scenario).and_then(|e| e.check(check)).map(|d| d.text.clone()).unwrap_or_default();
+            let what = if *foundation { "土台の確認" } else { "人の確認" };
+            let result = if record.state == RecordState::Passed { "通った" } else { "記録した" };
+            let kind = if *foundation { "foundation" } else { "check" };
+            format!(
+                "<div class=\"change\"><span class=\"tag t-human\">人の記録</span><div>「{desc}」の{what}「{}」が{result}<div class=\"sc-sub\">{} · {} · {}</div></div></div>\n",
+                check_title(script, scenario, check, &text),
+                escape_html(scenario),
+                escape_html(check),
+                human_note(times, kind, Some(scenario), Some(check), None, record.at.as_deref(), "記録")
+            )
+        }
+        HumanChange::Approve { persona, at } => {
+            let name = script.persona(persona).map(|p| p.name.clone()).unwrap_or_default();
+            format!(
+                "<div class=\"change\"><span class=\"tag t-human\">人の記録</span><div>ペルソナ「{}」を承認した<div class=\"sc-sub\">@{} · {}</div></div></div>\n",
+                escape_html(&name),
+                escape_html(persona),
+                human_note(times, "approve", None, None, Some(persona), Some(at), "承認")
+            )
+        }
+    }
+}
+
+fn state_change_item(c: &StateChange<'_>, script: &Script, times: Option<&[AgentTimeRecord]>) -> String {
     match c {
         StateChange::CheckFailed { scenario, check, foundation, record } => {
             let desc = script.scenario(scenario).map(|e| inline(&e.summary)).unwrap_or_else(|| escape_html(scenario));
             let what = if *foundation { "土台の確認が落ちた" } else { "確認が落ちた" };
             let reason = record.evidence.summary.as_deref().map(|s| format!(" · 理由: {}", inline(s))).unwrap_or_default();
+            // 前回見たときと比べるときは、人の記録に時刻と人の記録であることを添える（同じ 1 件のまま）
+            let basis = match times {
+                Some(t) if record.by == By::Human => {
+                    let kind = if *foundation { "foundation" } else { "check" };
+                    human_note(t, kind, Some(scenario), Some(check), None, record.at.as_deref(), "実機で確かめた")
+                }
+                _ => record_basis(record),
+            };
             format!(
-                "<div class=\"change\"><span class=\"tag t-fail\">落ちた</span><div>「{desc}」の{what}<div class=\"sc-sub\">{} · {} · {}{reason}</div></div></div>\n",
+                "<div class=\"change\"><span class=\"tag t-fail\">落ちた</span><div>「{desc}」の{what}<div class=\"sc-sub\">{} · {} · {basis}{reason}</div></div></div>\n",
                 escape_html(scenario),
                 escape_html(check),
-                record_basis(record)
             )
         }
         StateChange::Spike { id, record } => {
@@ -495,18 +612,29 @@ fn state_change_item(c: &StateChange<'_>, script: &Script) -> String {
 // ---------------------------------------------------------------------------
 // 記録のボタン（`--serve` のときだけ）
 
-/// 記録のフォームを 1 つ作る。`fields` は隠し項目、`reason` が真なら理由の欄を付ける。
-fn rec_form(token: &str, fields: &[(&str, &str)], label: &str, class: &str, reason: bool) -> String {
-    let mut h = format!("<form class=\"rec\" method=\"post\" action=\"{RECORD_PATH}\">");
-    let _ = write!(h, "<input type=\"hidden\" name=\"token\" value=\"{}\">", escape_html(token));
+/// 記録のボタンを 1 つ作る（フォームは使わない）。押すとページの中のスクリプトが、ボタンの `data-*`（`fields`）と
+/// ページの合言葉（`<body data-token>`）を `/record` へ裏で送り、ページは切り替えない。
+/// `reason` が `Some(説明)` なら、理由を 1 行書く欄を並べる（送るときに `reason` として付ける）。
+/// 合言葉はページに 1 つだけ埋め込むので、ここでは受け取っても使わない。
+fn rec_button(_token: &str, fields: &[(&str, &str)], label: &str, class: &str, reason: Option<(&str, Option<&str>)>) -> String {
+    let mut h = String::from("<span class=\"rec\">");
+    if let Some((placeholder, prefill)) = reason {
+        let value = prefill.map(|v| format!(" value=\"{}\"", escape_html(v))).unwrap_or_default();
+        let _ = write!(h, "<input type=\"text\" class=\"reason\" placeholder=\"{}\"{value}>", escape_html(placeholder));
+    }
+    let _ = write!(h, "<button type=\"button\" class=\"btn {class}\"");
     for (k, v) in fields {
-        let _ = write!(h, "<input type=\"hidden\" name=\"{}\" value=\"{}\">", escape_html(k), escape_html(v));
+        let _ = write!(h, " data-{}=\"{}\"", escape_html(k), escape_html(v));
     }
-    if reason {
-        h.push_str("<input type=\"text\" name=\"reason\" class=\"reason\" placeholder=\"落ちた理由（1 行）\" required>");
+    if reason.is_some() {
+        h.push_str(" data-reason=\"\"");
     }
-    let _ = write!(h, "<button type=\"submit\" class=\"btn {class}\">{}</button></form>", escape_html(label));
+    let _ = write!(h, ">{}</button></span>", escape_html(label));
     h
+}
+
+fn rec_form(token: &str, fields: &[(&str, &str)], label: &str, class: &str, reason: bool) -> String {
+    rec_button(token, fields, label, class, reason.then_some(("落ちた理由（1 行）", None)))
 }
 
 /// 人の確認の「通った」「落ちた」のボタン。
@@ -525,17 +653,7 @@ fn check_forms(token: &str, scenario: &str, check: &str, foundation: bool) -> Ve
 
 /// 条件つき可の先行調査の「可に上げる」のボタン（根拠を 1 行書く欄つき）。`prefill` は欄に入れておく根拠。
 fn spike_go_form(token: &str, spike: &str, prefill: Option<&str>) -> String {
-    let mut h = format!("<form class=\"rec\" method=\"post\" action=\"{RECORD_PATH}\">");
-    let _ = write!(h, "<input type=\"hidden\" name=\"token\" value=\"{}\">", escape_html(token));
-    h.push_str("<input type=\"hidden\" name=\"do\" value=\"spike-go\">");
-    let _ = write!(h, "<input type=\"hidden\" name=\"spike\" value=\"{}\">", escape_html(spike));
-    let value = prefill.map(|v| format!(" value=\"{}\"", escape_html(v))).unwrap_or_default();
-    let _ = write!(
-        h,
-        "<input type=\"text\" name=\"reason\" class=\"reason\" placeholder=\"条件が満たされた根拠（1 行）\"{value} required>"
-    );
-    h.push_str("<button type=\"submit\" class=\"btn ok\">可に上げる</button></form>");
-    h
+    rec_button(token, &[("do", "spike-go"), ("spike", spike)], "可に上げる", "ok", Some(("条件が満たされた根拠（1 行）", prefill)))
 }
 
 /// 人の確認のカードに添える「この 1 回で済むもの」（土台の確認と、つながった先行調査の残りの条件）。
@@ -562,7 +680,8 @@ fn also_done_line(report: &StatusReport, c: &CheckView) -> Option<String> {
 fn conditional_spike_task(script: &Script, s: &SpikeView, token: Option<&str>) -> Option<Task> {
     let guide = s.conditional_guide()?;
     let cond = inline(s.conditions.as_deref().unwrap_or("（書かれていない）"));
-    let mut body = vec![format!("結果は <b>条件つき可</b>。条件：{cond}")];
+    let mut body = vec!["<b>何が起きたか：</b>先行調査の結果は <b>条件つき可</b>（条件を満たせば続けられる）".to_string()];
+    let cond_line = format!("<b>条件の原文：</b>{cond}");
     if !s.scenarios.is_empty() {
         body.push(format!("影響するシナリオ：{}", scenario_names(script, &s.scenarios)));
     }
@@ -574,12 +693,14 @@ fn conditional_spike_task(script: &Script, s: &SpikeView, token: Option<&str>) -
             } else {
                 body.push("条件が満たされたら、根拠を 1 行つけて可に上げます".into());
             }
+            body.push("<b>決めてほしいこと：</b>条件を受け入れて続けるか、条件が満たされたので可に上げるか".into());
             let mut t = Task::new(
                 "判断",
                 format!("先行調査「{}」が条件つき可", inline(&s.question)),
                 format!("先行調査 {} · 条件つき可", escape_html(&s.id)),
                 body,
             );
+            t.details.push(cond_line);
             t.commands.push(("条件が満たされたら可に上げる".into(), spike_go_command(&s.id, "<根拠>")));
             if let Some(tok) = token {
                 t.buttons.push(spike_go_form(tok, &s.id, None));
@@ -602,6 +723,7 @@ fn conditional_spike_task(script: &Script, s: &SpikeView, token: Option<&str>) -
                 format!("先行調査 {} · 条件つき可", escape_html(&s.id)),
                 body,
             );
+            t.details.push(cond_line);
             t.commands.push(("可に上げる".into(), spike_go_command(&s.id, &reason)));
             if let Some(tok) = token {
                 t.buttons.push(spike_go_form(tok, &s.id, Some(&reason)));
@@ -634,10 +756,16 @@ struct Task {
     /// `判断`・`承認`・`人の確認`
     kind: &'static str,
     title: String,
-    /// 小さく添える ID など（HTML）。
+    /// ID など（HTML）。「くわしく」の中にだけ出す。
     sub: String,
+    /// 見出しの下に小さく添える文（HTML。ID やコマンドは入れない）。
+    context: String,
     /// 本文の行（HTML。1 行ずつ別の段落にする）。
     body: Vec<String>,
+    /// 「くわしく」の中にだけ出す行（HTML。確認の ID・手順の原文・条件の原文など）。
+    details: Vec<String>,
+    /// 項目に付ける印（`data-persona` など。ボタンで記録したあと、同じものを片づけるのに使う）。
+    data: Vec<(&'static str, String)>,
     /// 記録のコマンド（素の文字列）。ボタンを付けるとき（`--serve`）は出さない。
     commands: Vec<(String, String)>,
     /// 相談のコマンド（`sakka consult …`）。いつも出す。
@@ -646,11 +774,26 @@ struct Task {
     buttons: Vec<String>,
     /// 「あとで」のボタン（何も記録せず、この項目を畳むだけ）を付けるか。
     later: bool,
+    /// その場で開くモーダル（`<dialog>` の id と、ボタンの文言）。
+    open_dialog: Option<(String, &'static str)>,
 }
 
 impl Task {
     fn new(kind: &'static str, title: String, sub: String, body: Vec<String>) -> Self {
-        Self { kind, title, sub, body, commands: Vec::new(), consult: Vec::new(), buttons: Vec::new(), later: false }
+        Self {
+            kind,
+            title,
+            sub,
+            context: String::new(),
+            body,
+            details: Vec::new(),
+            data: Vec::new(),
+            commands: Vec::new(),
+            consult: Vec::new(),
+            buttons: Vec::new(),
+            later: false,
+            open_dialog: None,
+        }
     }
 
     fn render(&self, serve: bool) -> String {
@@ -660,31 +803,49 @@ impl Task {
             _ => "k-decide",
         };
         let mut h = String::new();
-        h.push_str("<div class=\"task\">\n");
+        h.push_str("<div class=\"task\"");
+        for (k, v) in &self.data {
+            let _ = write!(h, " data-{k}=\"{}\"", escape_html(v));
+        }
+        h.push_str(">\n");
         let _ = writeln!(h, "<div><span class=\"task-kind {class}\">{}</span><span class=\"task-title\">{}</span></div>", self.kind, self.title);
-        if !self.sub.is_empty() {
-            let _ = writeln!(h, "<div class=\"sc-sub\">{}</div>", self.sub);
+        if !self.context.is_empty() {
+            let _ = writeln!(h, "<div class=\"sc-sub\">{}</div>", self.context);
         }
         for b in &self.body {
             let _ = writeln!(h, "<div class=\"task-body\">{b}</div>");
         }
-        if serve && (!self.buttons.is_empty() || self.later) {
+        let show_buttons = serve && (!self.buttons.is_empty() || self.later);
+        if show_buttons || self.open_dialog.is_some() {
             h.push_str("<div class=\"actions\">");
-            for b in &self.buttons {
-                h.push_str(b);
+            if serve {
+                for b in &self.buttons {
+                    h.push_str(b);
+                }
             }
-            if self.later {
+            // その場で開くモーダル（ペルソナの「読んで承認する」「読む」）
+            if let Some((id, label)) = &self.open_dialog {
+                let _ = write!(h, "<button type=\"button\" class=\"btn\" data-open-dialog=\"{id}\">{label}</button>");
+            }
+            if serve && self.later {
                 h.push_str("<button type=\"button\" class=\"btn later\" data-later=\"1\">あとで</button>");
             }
             h.push_str("</div>\n");
         }
-        if !serve {
-            for (label, cmd) in &self.commands {
+        // ID・コマンドの全文・原文は「くわしく」を開いたときだけ出す
+        let commands: Vec<&(String, String)> = if serve { Vec::new() } else { self.commands.iter().collect() };
+        if !self.sub.is_empty() || !self.details.is_empty() || !commands.is_empty() || !self.consult.is_empty() {
+            h.push_str("<details class=\"more\"><summary>くわしく</summary>\n");
+            if !self.sub.is_empty() {
+                let _ = writeln!(h, "<div class=\"cid\">{}</div>", self.sub);
+            }
+            for d in &self.details {
+                let _ = writeln!(h, "<div class=\"why\">{d}</div>");
+            }
+            for (label, cmd) in commands.into_iter().chain(self.consult.iter()) {
                 let _ = writeln!(h, "<div class=\"cmd\">{}: <code>{}</code></div>", escape_html(label), escape_html(cmd));
             }
-        }
-        for (label, cmd) in &self.consult {
-            let _ = writeln!(h, "<div class=\"cmd\">{}: <code>{}</code></div>", escape_html(label), escape_html(cmd));
+            h.push_str("</details>\n");
         }
         h.push_str("</div>\n");
         h
@@ -718,7 +879,49 @@ fn op_exp_lines(text: &str) -> Vec<String> {
     v
 }
 
-fn collect_tasks(script: &Script, report: &StatusReport, token: Option<&str>) -> Vec<Task> {
+/// チェックの定義（見出し・すること・こうなれば OK を読むため）。
+fn check_def<'a>(script: &'a Script, scenario: &str, check: &str) -> Option<&'a crate::script::Check> {
+    script.scenario(scenario).and_then(|e| e.check(check))
+}
+
+/// チェックの短い見出し（HTML）。補助行 `title:` があればそれ、無ければ covers の最初の要件の文、
+/// それも無ければ期待の文（区切りが無ければ本文）。
+fn check_title(script: &Script, scenario: &str, check: &str, text: &str) -> String {
+    let def = check_def(script, scenario, check);
+    if let Some(t) = def.and_then(|d| d.title.as_deref()) {
+        return inline(t);
+    }
+    let req = def.and_then(|d| d.covers.first()).and_then(|r| {
+        script.scenario(scenario).and_then(|e| e.detail.as_ref()).and_then(|d| d.requirements.iter().find(|q| &q.id == r))
+    });
+    if let Some(r) = req {
+        return inline(&r.text);
+    }
+    let (op, exp) = split_check(text);
+    inline(exp.unwrap_or(op))
+}
+
+/// 人の確認のカードの本文。補助行 `steps:`・`ok:` があれば「すること」（番号つき）と「こうなれば OK」だけを出し、
+/// 手順の原文は「くわしく」に回す（戻り値の 2 つ目）。無ければ本文を「すること」「期待」に分けて出す。
+fn manual_card_lines(script: &Script, scenario: &str, check: &str, text: &str) -> (Vec<String>, Vec<String>) {
+    let def = check_def(script, scenario, check);
+    let steps = def.map(|d| d.steps.as_slice()).unwrap_or_default();
+    let ok = def.and_then(|d| d.ok.as_deref());
+    if steps.is_empty() && ok.is_none() {
+        return (op_exp_lines(text), Vec::new());
+    }
+    let mut body = Vec::new();
+    if !steps.is_empty() {
+        let items: String = steps.iter().map(|s| format!("<li>{}</li>", inline(s))).collect();
+        body.push(format!("<b>すること：</b><ol class=\"steps\">{items}</ol>"));
+    }
+    if let Some(ok) = ok {
+        body.push(format!("<b>こうなれば OK：</b>{}", inline(ok)));
+    }
+    (body, vec![format!("<b>手順の原文：</b>{}", inline(text))])
+}
+
+fn collect_tasks(script: &Script, report: &StatusReport, token: Option<&str>, approved_personas: &BTreeMap<String, String>) -> Vec<Task> {
     let views = &report.scenarios;
     let report_spikes = &report.spikes;
     let mut decide = Vec::new();
@@ -735,11 +938,16 @@ fn collect_tasks(script: &Script, report: &StatusReport, token: Option<&str>) ->
                     continue;
                 }
                 let reason = rec.and_then(|r| r.evidence.summary.clone()).unwrap_or_default();
-                let mut body = op_exp_lines(&c.text);
+                let mut body = vec![format!(
+                    "<b>何が起きたか：</b>人の確認「{}」で、あなたが「{}」と記録しました。",
+                    check_title(script, &v.id, &c.id, &c.text),
+                    escape_html(or_none(&reason))
+                )];
                 if token.is_some() {
-                    body.push(format!("あなたが「{}」と記録しました。<b>作り直しを頼みますか？</b>", escape_html(or_none(&reason))));
+                    body.push("<b>決めてほしいこと：</b>作り直しを頼みますか？".into());
+                    body.push("「作り直しを頼む」は発見を 1 件置いて開発役に直してもらいます。「あとで」は何も記録せず、この画面から畳むだけです".into());
                 } else {
-                    body.push(format!("あなたが「{}」と記録しました。", escape_html(or_none(&reason))));
+                    body.push("<b>決めてほしいこと：</b>作り直しを頼むか、記録し直すか".into());
                     body.push("作り直しを頼むときは <code>daihon view --serve</code> のページで".into());
                 }
                 let mut t = Task::new(
@@ -748,6 +956,7 @@ fn collect_tasks(script: &Script, report: &StatusReport, token: Option<&str>) ->
                     format!("{} · {}", escape_html(&v.id), escape_html(&c.id)),
                     body,
                 );
+                t.details = op_exp_lines(&c.text);
                 t.commands.push(("通ったと記録し直すとき".into(), format!("daihon check {} {} --pass", v.id, c.id)));
                 if let Some(tok) = token {
                     t.buttons.push(rec_form(tok, &[("do", "redo"), ("scenario", &v.id), ("check", &c.id)], "作り直しを頼む", "bad", false));
@@ -794,18 +1003,19 @@ fn collect_tasks(script: &Script, report: &StatusReport, token: Option<&str>) ->
     }
     // 判断: 詰まりの知らせ（未仕分けの発見のうち kind が stuck のもの。ボタンは付けない）
     for f in crate::derive::untriaged_findings(script).into_iter().filter(|f| f.kind == "stuck") {
-        let mut body = Vec::new();
-        if let Some(d) = &f.detail {
-            body.push(inline(d));
-        }
+        let mut body = vec![format!("<b>何が起きたか：</b>{}", inline(&f.summary))];
         if let Some(s) = &f.suggestion {
-            body.push(format!("提案：{}", inline(s)));
+            body.push(format!("<b>提案：</b>{}", inline(s)));
         }
+        body.push("<b>決めてほしいこと：</b>どう続けるか（直し方・範囲を縮める・見送る）を Sakka と決めます".into());
         let mut sub = vec![escape_html(&f.id)];
         if let Some(s) = &f.scenario {
             sub.push(escape_html(s));
         }
         let mut t = Task::new("判断", format!("詰まりの知らせ：{}", inline(&f.summary)), sub.join(" · "), body);
+        if let Some(d) = &f.detail {
+            t.details.push(format!("<b>くわしい内容：</b>{}", inline(d)));
+        }
         t.consult.push(("Sakka と相談するとき".into(), format!("sakka consult --finding {}", f.id)));
         decide.push(t);
     }
@@ -815,13 +1025,30 @@ fn collect_tasks(script: &Script, report: &StatusReport, token: Option<&str>) ->
         if a == ApprovalStatus::Approved {
             continue;
         }
-        let why = if a == ApprovalStatus::Changed {
-            "前回の承認から書き換わっています。下のカードを読んで、問題なければ承認してください。"
-        } else {
-            "まだ承認されていません。下のカードを読んで、問題なければ承認してください。"
+        let what = match (a, approved_personas.get(&p.id)) {
+            (ApprovalStatus::Changed, Some(text)) => {
+                let changed = changed_sections(&persona_sections(&p.raw), text);
+                if changed.is_empty() {
+                    "前回の承認から書き換わりました。".to_string()
+                } else {
+                    format!("前回の承認から、<b>{}</b>が変わりました。", escape_html(&changed.join("・")))
+                }
+            }
+            (ApprovalStatus::Changed, None) => "前回の承認から書き換わりました。".to_string(),
+            _ => "まだ承認されていません。".to_string(),
         };
-        let mut t = Task::new("承認", format!("ペルソナ「{}」", escape_html(&p.name)), format!("@{}", escape_html(&p.id)), vec![why.to_string()]);
+        let how = if token.is_some() {
+            "「読んで承認する」で中身を開き、問題なければそのまま承認してください。"
+        } else {
+            "「読む」で中身を開き、問題なければ下のコマンドで承認してください。"
+        };
+        let mut t = Task::new("承認", format!("ペルソナ「{}」", escape_html(&p.name)), format!("@{}", escape_html(&p.id)), vec![format!("{what}{how}")]);
+        t.data.push(("persona", p.id.clone()));
         t.commands.push(("承認するとき".into(), format!("daihon approve persona {}", p.id)));
+        // 記録のボタンを出さないページ（`--out`）では、承認の文言の無い「読む」にする
+        // `--serve` では、読まずにすぐ承認する「承認する」も並べる（読んでから承認するときはモーダルの中で）
+        let label = if token.is_some() { "読んで承認する" } else { "読む" };
+        t.open_dialog = Some((persona_dialog_id(&p.id), label));
         if let Some(tok) = token {
             t.buttons.push(approve_form(tok, &p.id));
         }
@@ -837,9 +1064,11 @@ fn collect_tasks(script: &Script, report: &StatusReport, token: Option<&str>) ->
                 if c.foundation_confirmed == Some(true) {
                     sub.push_str(" · 土台は確認済み");
                 }
-                let mut body = op_exp_lines(&c.text);
+                let (mut body, details) = manual_card_lines(script, &v.id, &c.id, &c.text);
                 body.extend(also_done_line(report, c));
-                let mut t = Task::new("人の確認", format!("「{}」を実機で確かめる", inline(&v.summary)), sub, body);
+                let mut t = Task::new("人の確認", check_title(script, &v.id, &c.id, &c.text), sub, body);
+                t.context = format!("「{}」を実機で確かめる", inline(&v.summary));
+                t.details = details;
                 t.commands.push(("通ったら".into(), format!("daihon check {} {} --pass", v.id, c.id)));
                 t.commands.push(("落ちたら".into(), format!("daihon check {} {} --fail --reason {}", v.id, c.id, shell_quote("<何が起きたか>"))));
                 if let Some(tok) = token {
@@ -847,12 +1076,15 @@ fn collect_tasks(script: &Script, report: &StatusReport, token: Option<&str>) ->
                 }
                 manual.push(t);
             } else if c.foundation_confirmed == Some(false) {
+                let (body, details) = manual_card_lines(script, &v.id, &c.id, &c.text);
                 let mut t = Task::new(
                     "人の確認",
-                    format!("「{}」の土台を実機で確かめる", inline(&v.summary)),
+                    check_title(script, &v.id, &c.id, &c.text),
                     format!("{} · {} · 土台の確認", escape_html(&v.id), escape_html(&c.id)),
-                    op_exp_lines(&c.text),
+                    body,
                 );
+                t.context = format!("「{}」の土台を実機で確かめる", inline(&v.summary));
+                t.details = details;
                 t.commands.push(("通ったら".into(), format!("daihon check {} {} --foundation --pass", v.id, c.id)));
                 t.commands.push((
                     "落ちたら".into(),
@@ -916,6 +1148,41 @@ fn check_why(c: &CheckView) -> String {
         (_, Some(r)) => record_basis(r),
         (_, None) => String::new(),
     }
+}
+
+/// 要件の状態（通った・あなた待ち・落ちた・まだ）。確かめる確認が 1 つでも落ちていれば落ちた、全部通っていれば通った、
+/// 残りがどれもあなたの人の確認（人の確認待ちのシナリオの、結果のない人の確認）ならあなた待ち、それ以外はまだ。
+fn requirement_state(v: &ScenarioView, checks: &[&CheckView]) -> (&'static str, &'static str) {
+    if checks.iter().any(|c| c.status == CheckStatus::Failed) {
+        return ("落ちた", "bad");
+    }
+    if !checks.is_empty() && checks.iter().all(|c| c.status == CheckStatus::Passed) {
+        return ("通った", "ok");
+    }
+    let rest: Vec<&&CheckView> = checks.iter().filter(|c| c.status != CheckStatus::Passed).collect();
+    if v.status == Status::ReadyForManual && !rest.is_empty() && rest.iter().all(|c| c.mode == Mode::Manual) {
+        return ("あなた待ち", "wait");
+    }
+    ("まだ", "none")
+}
+
+/// シナリオの行の中の確認 1 つ: 結果・短い見出し・根拠。確認の ID と手順の全文は「手順を見る」の中にだけ出す。
+fn check_item(script: &Script, scenario: &str, c: &CheckView, token: Option<&str>) -> String {
+    let (label, cls) = check_label(c);
+    let kind = if c.mode == Mode::Manual { "人の確認" } else { "自動" };
+    let why = check_why(c);
+    // 人の確認には、`--serve` のときだけ「通った」「落ちた」のボタンを付ける（記録し直しもできる）
+    let actions = match token {
+        Some(tok) if c.mode == Mode::Manual => format!("<div class=\"actions\">{}</div>", check_forms(tok, scenario, &c.id, false).concat()),
+        _ => String::new(),
+    };
+    format!(
+        "<div class=\"check\"><div class=\"check-head\"><span class=\"st {cls}\">{label}</span> <span class=\"check-title\">{}</span> <span class=\"cid\">{kind}</span></div><details class=\"raw\"><summary>手順を見る</summary><div class=\"cid\">ID: {}</div><div class=\"raw-text\">{}</div></details>{}{actions}</div>\n",
+        check_title(script, scenario, &c.id, &c.text),
+        escape_html(&c.id),
+        inline(&c.text),
+        if why.is_empty() { String::new() } else { format!("<div class=\"why\">{why}</div>") },
+    )
 }
 
 fn waiting_lines(script: &Script, v: &ScenarioView) -> Vec<String> {
@@ -1008,35 +1275,40 @@ fn scenario_row(
             let _ = writeln!(h, "<p class=\"why\">詳細（要件と手順）はまだ書かれていません。{more}</p>");
         }
         Some(d) => {
-            if !d.requirements.is_empty() {
-                h.push_str("<h4>要件</h4>\n<ul>\n");
-                for r in &d.requirements {
-                    let _ = writeln!(h, "<li>{}: {}</li>", escape_html(&r.id), inline(&r.text));
-                }
-                h.push_str("</ul>\n");
-            }
-            h.push_str("<h4>確認</h4>\n");
-            for c in v.steps.iter().flat_map(|s| s.checks.iter()) {
-                let (label, cls) = check_label(c);
-                let (op, exp) = split_check(&c.text);
-                let kind = if c.mode == Mode::Manual { "人の確認" } else { "自動" };
-                let mut text = format!("<span class=\"cid\">{} · {kind}</span> {}", escape_html(&c.id), inline(op));
-                if let Some(exp) = exp {
-                    let _ = write!(text, " → {}", inline(exp));
-                }
-                let why = check_why(c);
-                // 人の確認には、`--serve` のときだけ「通った」「落ちた」のボタンを付ける（記録し直しもできる）
-                let actions = match token {
-                    Some(tok) if c.mode == Mode::Manual => {
-                        format!("<div class=\"actions\">{}</div>", check_forms(tok, &e.id, &c.id, false).concat())
-                    }
-                    _ => String::new(),
-                };
+            // 要件ごとに、要件の文・状態・確かめる確認の数。開くと各確認の見出し・結果・根拠が出て、
+            // 確認の ID とコマンドの全文は「手順を見る」を開いたときだけ出る。
+            let checks: Vec<&CheckView> = v.steps.iter().flat_map(|s| s.checks.iter()).collect();
+            let covers_of = |c: &CheckView| -> Vec<String> { check_def(script, &e.id, &c.id).map(|d| d.covers.clone()).unwrap_or_default() };
+            h.push_str("<h4>要件</h4>\n");
+            for r in &d.requirements {
+                let mine: Vec<&CheckView> = checks.iter().copied().filter(|c| covers_of(c).iter().any(|x| x == &r.id)).collect();
+                let (label, cls) = requirement_state(v, &mine);
                 let _ = writeln!(
                     h,
-                    "<div class=\"check\"><span class=\"st {cls}\">{label}</span><div>{text}{}{actions}</div></div>",
-                    if why.is_empty() { String::new() } else { format!("<div class=\"why\">{why}</div>") }
+                    "<details class=\"req\"><summary><span class=\"req-text\">{}</span> <span class=\"st {cls}\">{label}</span> <span class=\"req-n\">確認 {}</span></summary>",
+                    inline(&r.text),
+                    mine.len()
                 );
+                for c in &mine {
+                    h.push_str(&check_item(script, &e.id, c, token));
+                }
+                h.push_str("</details>\n");
+            }
+            let loose: Vec<&CheckView> = checks
+                .iter()
+                .copied()
+                .filter(|c| !covers_of(c).iter().any(|x| d.requirements.iter().any(|r| &r.id == x)))
+                .collect();
+            if !loose.is_empty() {
+                let _ = writeln!(
+                    h,
+                    "<details class=\"req\"><summary><span class=\"req-text\">要件にひもづかない確認</span> <span class=\"req-n\">確認 {}</span></summary>",
+                    loose.len()
+                );
+                for c in &loose {
+                    h.push_str(&check_item(script, &e.id, c, token));
+                }
+                h.push_str("</details>\n");
             }
         }
     }
@@ -1064,21 +1336,45 @@ fn persona_sections(raw: &str) -> Vec<(String, Vec<String>)> {
     out
 }
 
+/// 見出しの下の、空でない行を揃えた形（前後の空白を落とす）。
+fn norm_lines(lines: &[String]) -> Vec<&str> {
+    lines.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect()
+}
+
 /// 承認したときの中身 `approved` から変わった見出し（足した見出しを含む）。
 fn changed_sections(now: &[(String, Vec<String>)], approved: &str) -> Vec<String> {
     let old = persona_sections(approved);
-    let norm = |lines: &[String]| lines.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
     now.iter()
         .filter(|(h, lines)| match old.iter().find(|(oh, _)| oh == h) {
-            Some((_, ol)) => norm(ol) != norm(lines),
+            Some((_, ol)) => norm_lines(ol) != norm_lines(lines),
             None => true,
         })
         .map(|(h, _)| h.clone())
         .collect()
 }
 
-/// 見出しの下の行を、段落と箇条書きだけの素朴な HTML にする。
-fn section_html(lines: &[String]) -> String {
+/// 見出しごとの、承認したときから変わった所。
+#[derive(Default)]
+struct SectionChange {
+    /// 承認したときに無かった行（足した行・書き換えた行）の位置（`lines` の添字）。
+    added: Vec<usize>,
+    /// 承認したときにあって、いまは無い行の数。
+    removed: usize,
+}
+
+/// 見出し `name` の行 `lines` のうち、承認したときの中身 `approved` に無かった行と、消えた行の数。
+fn section_change(name: &str, lines: &[String], approved: &[(String, Vec<String>)]) -> SectionChange {
+    let old: Vec<&str> = approved.iter().find(|(h, _)| h == name).map(|(_, l)| norm_lines(l)).unwrap_or_default();
+    let now: Vec<&str> = lines.iter().map(|l| l.trim()).collect();
+    let added = now.iter().enumerate().filter(|(_, l)| !l.is_empty() && !old.contains(l)).map(|(i, _)| i).collect();
+    let removed = old.iter().filter(|l| !now.contains(l)).count();
+    SectionChange { added, removed }
+}
+
+const CHANGED_LINE: &str = "<span class=\"tag t-chg\" title=\"前回の承認から変わった\">変更</span>";
+
+/// 見出しの下の行を、段落と箇条書きだけの素朴な HTML にする。`marked` の位置の行には、変わった印を付ける。
+fn section_html(lines: &[String], marked: &[usize]) -> String {
     let mut out = String::new();
     let mut in_list = false;
     let mut para: Vec<String> = Vec::new();
@@ -1088,9 +1384,12 @@ fn section_html(lines: &[String]) -> String {
             para.clear();
         }
     };
-    for line in lines {
+    for (i, line) in lines.iter().enumerate() {
         let t = line.trim();
         let item = t.strip_prefix("- ").or_else(|| t.strip_prefix("* "));
+        let mark = |html: String| -> String {
+            if marked.contains(&i) { format!("<span class=\"changed\">{html}</span> {CHANGED_LINE}") } else { html }
+        };
         if t.is_empty() {
             flush(&mut out, &mut para);
             if in_list {
@@ -1103,13 +1402,13 @@ fn section_html(lines: &[String]) -> String {
                 out.push_str("<ul>\n");
                 in_list = true;
             }
-            let _ = writeln!(out, "<li>{}</li>", inline(item.trim()));
+            let _ = writeln!(out, "<li>{}</li>", mark(inline(item.trim())));
         } else {
             if in_list {
                 out.push_str("</ul>\n");
                 in_list = false;
             }
-            para.push(inline(t));
+            para.push(mark(inline(t)));
         }
     }
     flush(&mut out, &mut para);
@@ -1122,72 +1421,114 @@ fn section_html(lines: &[String]) -> String {
 const PERSONA_TOP: &str = "人物像";
 const PERSONA_HATE: &str = "我慢できないこと";
 
-fn persona_card(script: &Script, p: &Persona, approval: ApprovalStatus, approved: Option<&str>, token: Option<&str>) -> String {
+/// ペルソナのモーダルの id。
+fn persona_dialog_id(id: &str) -> String {
+    format!("persona-dlg-{}", escape_html(id))
+}
+
+fn approval_badge(approval: ApprovalStatus) -> &'static str {
+    match approval {
+        ApprovalStatus::Approved => "<span class=\"badge-ok\">承認済み</span>",
+        ApprovalStatus::Changed => "<span class=\"badge-pending\">承認待ち · 前回の承認から書き換わった</span>",
+        ApprovalStatus::Unapproved => "<span class=\"badge-pending\">承認待ち · まだ承認していない</span>",
+    }
+}
+
+/// ペルソナの欄の 1 行（名前と承認の印と「読む」のボタン）。中身はモーダル（[`persona_dialog`]）に入れる。
+fn persona_row(p: &Persona, approval: ApprovalStatus) -> String {
     let pending = approval != ApprovalStatus::Approved;
-    let badge = match approval {
-        ApprovalStatus::Approved => "<span class=\"badge-ok\">承認済み</span>".to_string(),
-        ApprovalStatus::Changed => "<span class=\"badge-pending\">承認待ち · 前回の承認から書き換わった</span>".to_string(),
-        ApprovalStatus::Unapproved => "<span class=\"badge-pending\">承認待ち · まだ承認していない</span>".to_string(),
-    };
+    format!(
+        "<div class=\"card persona-row{}\"><strong>{}</strong> <span class=\"sc-sub\">@{}</span> {} <span class=\"push\"><button type=\"button\" class=\"btn\" data-open-dialog=\"{}\">読む</button></span></div>\n",
+        if pending { " pending" } else { "" },
+        escape_html(&p.name),
+        escape_html(&p.id),
+        approval_badge(approval),
+        persona_dialog_id(&p.id)
+    )
+}
+
+/// ペルソナのモーダル（`<dialog>`）。人物像と我慢できないことを先に出し、残りは開いて読む。
+/// 承認したときから変わった行に印を付け、承認待ちなら開いたまま承認できる（`--out` のときは承認のコマンド）。
+fn persona_dialog(script: &Script, p: &Persona, approval: ApprovalStatus, approved: Option<&str>, token: Option<&str>) -> String {
+    let pending = approval != ApprovalStatus::Approved;
     let sections = persona_sections(&p.raw);
-    // 承認したときから変わった見出し（承認したときの中身が見つかったときだけ）
-    let changed: Vec<String> = match (approval, approved) {
-        (ApprovalStatus::Changed, Some(text)) => changed_sections(&sections, text),
-        _ => Vec::new(),
+    // 承認したときの中身（承認の後に書き換わって、中身が見つかったときだけ）
+    let old: Option<Vec<(String, Vec<String>)>> = match (approval, approved) {
+        (ApprovalStatus::Changed, Some(text)) => Some(persona_sections(text)),
+        _ => None,
     };
-    let heading = |name: &str| -> String {
-        if changed.iter().any(|c| c == name) {
-            format!("{} <span class=\"tag t-chg\" title=\"承認したときから変わった\">変更</span>", escape_html(name))
+    let change_of = |name: &str, lines: &[String]| -> SectionChange {
+        old.as_ref().map(|o| section_change(name, lines, o)).unwrap_or_default()
+    };
+    // 見出し: 行が消えただけの見出しには、見出しに印を付ける（足した・書き換えた行は行に印を付ける）
+    let heading = |name: &str, c: &SectionChange| -> String {
+        if c.removed > 0 && c.added.is_empty() {
+            format!("{} <span class=\"tag t-chg\" title=\"前回の承認から行が消えた\">行が消えた</span>", escape_html(name))
         } else {
             escape_html(name)
         }
     };
+    let used: Vec<&str> = script.active_scenarios().filter(|e| e.personas.iter().any(|x| x == &p.id)).map(|e| e.id.as_str()).collect();
+
     let mut h = String::new();
-    let _ = writeln!(h, "<div class=\"card persona{}\">", if pending { " pending" } else { "" });
-    let _ = writeln!(
-        h,
-        "<div class=\"persona-head\"><strong>{}</strong> <span class=\"sc-sub\">@{}</span> {badge}</div>",
-        escape_html(&p.name),
-        escape_html(&p.id)
-    );
+    let _ = writeln!(h, "<dialog id=\"{}\" class=\"persona-dlg\" aria-label=\"ペルソナ「{}」\">", persona_dialog_id(&p.id), escape_html(&p.name));
+    h.push_str("<div class=\"dlg-body\">\n");
+    let _ = writeln!(h, "<h3>{}</h3>", escape_html(&p.name));
+    let _ = writeln!(h, "<div class=\"sc-sub\">@{} · 使うシナリオ {} 本 · {}</div>", escape_html(&p.id), used.len(), approval_badge(approval));
     if approval == ApprovalStatus::Changed {
-        if approved.is_none() {
-            h.push_str("<div class=\"why\">承認したときの中身が手元の記録にも git の履歴にも見つからないので、変わった見出しの印は付けていません。</div>\n");
-        } else if !changed.is_empty() {
-            let _ = writeln!(h, "<div class=\"why\">承認したときから変わった見出し：{}</div>", escape_html(&changed.join("・")));
+        match &old {
+            None => h.push_str("<div class=\"why\">承認したときの中身が手元の記録にも git の履歴にも見つからないので、変わった行の印は付けていません。</div>\n"),
+            Some(_) => {
+                let changed = changed_sections(&sections, approved.unwrap_or_default());
+                if !changed.is_empty() {
+                    let _ = writeln!(h, "<div class=\"why\">前回の承認から変わった所（{}）に「変更」の印を付けています。</div>", escape_html(&changed.join("・")));
+                }
+            }
         }
     }
     let find = |name: &str| sections.iter().find(|(h, _)| h == name);
-    if let Some((_, lines)) = find(PERSONA_TOP) {
-        let _ = writeln!(h, "<h4 class=\"plabel\">{}</h4>\n<div class=\"ptop\">{}</div>", heading(PERSONA_TOP), section_html(lines));
+    if let Some((name, lines)) = find(PERSONA_TOP) {
+        let c = change_of(name, lines);
+        let _ = writeln!(h, "<h4 class=\"plabel\">{}</h4>\n<div class=\"ptop\">{}</div>", heading(name, &c), section_html(lines, &c.added));
     }
-    if let Some((_, lines)) = find(PERSONA_HATE) {
-        let _ = writeln!(h, "<div class=\"hate\"><h4>{}</h4>\n{}</div>", heading(PERSONA_HATE), section_html(lines));
+    if let Some((name, lines)) = find(PERSONA_HATE) {
+        let c = change_of(name, lines);
+        let _ = writeln!(h, "<div class=\"hate\"><h4>{}</h4>\n{}</div>", heading(name, &c), section_html(lines, &c.added));
     }
     let rest: Vec<&(String, Vec<String>)> = sections.iter().filter(|(h, _)| h != PERSONA_TOP && h != PERSONA_HATE).collect();
     if !rest.is_empty() {
         let names: Vec<&str> = rest.iter().map(|(h, _)| h.as_str()).collect();
-        let _ = writeln!(h, "<details class=\"folded\"><summary>{}を開く ▸</summary>\n<div class=\"cols\">", escape_html(&names.join("・")));
-        for (name, lines) in rest {
-            let _ = writeln!(h, "<div><h4>{}</h4>\n{}</div>", heading(name), section_html(lines));
+        let parts: Vec<(String, bool)> = rest
+            .iter()
+            .map(|(name, lines)| {
+                let c = change_of(name, lines);
+                let changed = !c.added.is_empty() || c.removed > 0;
+                (format!("<div><h4>{}</h4>\n{}</div>", heading(name, &c), section_html(lines, &c.added)), changed)
+            })
+            .collect();
+        // 変わった所があれば、開いた状態で出す（印が隠れないように）
+        let open = if parts.iter().any(|(_, c)| *c) { " open" } else { "" };
+        let _ = writeln!(h, "<details class=\"folded\"{open}><summary>{}を開く ▸</summary>\n<div class=\"cols\">", escape_html(&names.join("・")));
+        for (part, _) in parts {
+            h.push_str(&part);
+            h.push('\n');
         }
         h.push_str("</div>\n</details>\n");
     }
-    let used: Vec<&str> = script.active_scenarios().filter(|e| e.personas.iter().any(|x| x == &p.id)).map(|e| e.id.as_str()).collect();
     if !used.is_empty() {
         let _ = writeln!(h, "<div class=\"more\">このペルソナが使うシナリオ：{}</div>", escape_html(&used.join("、")));
     }
+    h.push_str("</div>\n<div class=\"dlg-foot\">");
+    h.push_str("<button type=\"button\" class=\"btn\" data-close-dialog=\"1\">閉じる</button>");
     if pending {
         match token {
-            Some(tok) => {
-                let _ = writeln!(h, "<div class=\"actions\">{}</div>", approve_form(tok, &p.id));
-            }
+            Some(tok) => h.push_str(&approve_form(tok, &p.id)),
             None => {
-                let _ = writeln!(h, "<div class=\"cmd\">承認するとき: <code>daihon approve persona {}</code></div>", escape_html(&p.id));
+                let _ = write!(h, "<div class=\"cmd\">承認するとき: <code>daihon approve persona {}</code></div>", escape_html(&p.id));
             }
         }
     }
-    h.push_str("</div>\n");
+    h.push_str("</div>\n</dialog>\n");
     h
 }
 
@@ -1269,7 +1610,7 @@ details.sc > summary::-webkit-details-marker { display: none; }
 .detail { border-top: 1px solid var(--line); padding: 12px 16px 14px; font-size: 14px; }
 .detail h4 { margin: 8px 0 4px; font-size: 12px; color: var(--sub); letter-spacing: .04em; }
 .detail ul { margin: 0; padding-left: 18px; }
-.check { display: grid; grid-template-columns: 70px 1fr; gap: 10px; padding: 6px 0; border-bottom: 1px dashed var(--line); }
+.check { padding: 6px 0; border-bottom: 1px dashed var(--line); }
 .check:last-child { border-bottom: 0; }
 .cid { font-size: 11px; color: var(--faint); }
 .st { font-size: 12px; font-weight: 700; }
@@ -1280,10 +1621,17 @@ details.folded > summary::-webkit-details-marker { display: none; }
 .declined-row { padding: 8px 14px; border-bottom: 1px dashed var(--line); font-size: 14px; }
 .declined-row:last-child { border-bottom: 0; }
 
-.persona { padding: 16px 18px; margin-bottom: 10px; }
-.persona.pending { border: 2px solid var(--bad); }
-.persona-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.persona-head strong { font-size: 16px; }
+.persona-row { padding: 12px 16px; margin-bottom: 8px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.persona-row.pending { border: 2px solid var(--bad); }
+.persona-row strong { font-size: 15px; }
+.persona-row .push { margin-left: auto; }
+dialog { border: 1px solid var(--line); border-radius: 14px; padding: 0; max-width: 720px; width: calc(100% - 32px); color: var(--ink); }
+dialog::backdrop { background: rgba(0, 0, 0, .35); }
+.dlg-body { padding: 18px 22px; max-height: 70vh; overflow: auto; }
+.dlg-body h3 { margin: 0 0 4px; font-size: 17px; }
+.dlg-foot { display: flex; justify-content: flex-end; align-items: center; gap: 8px; flex-wrap: wrap; padding: 12px 22px; border-top: 1px solid var(--line); }
+.dlg-foot .cmd { margin: 0 auto 0 0; }
+.changed { background: var(--work-bg); border-radius: 6px; padding: 0 4px; }
 .badge-pending { font-size: 11px; font-weight: 700; background: var(--bad-bg); color: var(--bad); border-radius: 999px; padding: 1px 9px; }
 .badge-ok { font-size: 11px; font-weight: 700; background: var(--ok-bg); color: var(--ok); border-radius: 999px; padding: 1px 9px; }
 .plabel { margin: 10px 0 0; font-size: 12px; color: var(--sub); }
@@ -1297,7 +1645,26 @@ details.folded > summary::-webkit-details-marker { display: none; }
 .hate ul { margin: 0; padding-left: 18px; font-size: 14px; }
 .more { font-size: 13px; color: var(--sub); margin-top: 8px; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
-form.rec { display: inline-flex; gap: 6px; align-items: center; margin: 0; }
+.rec { display: inline-flex; gap: 6px; align-items: center; margin: 0; }
+.btn:disabled { opacity: .5; cursor: default; }
+.toast { position: fixed; top: 16px; right: 16px; z-index: 50; max-width: min(420px, calc(100% - 32px)); background: var(--ink); color: #fff;
+  border-radius: 10px; padding: 10px 14px; font-size: 14px; box-shadow: 0 6px 24px rgba(0,0,0,.18); opacity: 0; transform: translateY(-8px);
+  transition: opacity .2s, transform .2s; pointer-events: none; }
+.toast.show { opacity: 1; transform: none; }
+.toast.bad { background: var(--bad); }
+ol.steps { margin: 2px 0 0; padding-left: 22px; color: var(--ink); }
+details.more, details.raw { margin-top: 8px; }
+details.more > summary, details.raw > summary { cursor: pointer; font-size: 12px; color: var(--sub); }
+details.more[open], details.raw[open] { background: var(--bg); border-radius: 8px; padding: 6px 10px; }
+details.req { border-bottom: 1px dashed var(--line); padding: 4px 0; }
+details.req > summary { cursor: pointer; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+details.req > div.check { margin-left: 18px; }
+.req-text { font-weight: 600; }
+.req-n { font-size: 12px; color: var(--sub); }
+.check-head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.check-title { font-weight: 500; }
+.t-human { background: #f3e8ff; color: #6b21a8; }
+.agent-mark { color: var(--accent); font-weight: 700; }
 .btn { font: inherit; font-size: 13px; font-weight: 600; border-radius: 8px; padding: 3px 12px; cursor: pointer; border: 1px solid var(--line); background: #fff; color: var(--ink); }
 .btn.ok { background: var(--ok); border-color: var(--ok); color: #fff; }
 .btn.bad { background: #fff; border-color: var(--bad); color: var(--bad); }
@@ -1313,11 +1680,124 @@ input.reason { font: inherit; font-size: 13px; border: 1px solid var(--line); bo
 /// 並びの切り替え（状態ごと・部品ごと・優先度ごと）。ページの中だけで動き、外から何も読み込まない。
 const SCRIPT: &str = r#"
 (function () {
+  // ペルソナのモーダル: 「読む」「読んで承認する」で、ページを動かさずにその場で開く
+  Array.prototype.forEach.call(document.querySelectorAll('[data-open-dialog]'), function (b) {
+    b.addEventListener('click', function () {
+      var d = document.getElementById(b.getAttribute('data-open-dialog'));
+      if (!d) return;
+      if (typeof d.showModal === 'function') d.showModal(); else d.setAttribute('open', '');
+    });
+  });
+  Array.prototype.forEach.call(document.querySelectorAll('[data-close-dialog]'), function (b) {
+    b.addEventListener('click', function () {
+      var d = b.closest('dialog');
+      if (!d) return;
+      if (typeof d.close === 'function') d.close(); else d.removeAttribute('open');
+    });
+  });
+  Array.prototype.forEach.call(document.querySelectorAll('dialog'), function (d) {
+    // 枠の外（背景）を押したら閉じる
+    d.addEventListener('click', function (ev) { if (ev.target === d && typeof d.close === 'function') d.close(); });
+  });
+})();
+(function () {
+  // あなたがやることの件数を、画面に残っている項目の数に合わせる（空になれば今日の確認は終わり）
+  function recount() {
+    var sec = document.querySelector('section.todo');
+    if (!sec) return;
+    var n = 0;
+    Array.prototype.forEach.call(sec.querySelectorAll('.task'), function (t) { if (t.style.display !== 'none') n++; });
+    var head = sec.querySelector('.todo-head strong');
+    if (head) head.textContent = 'あなたがやること ' + n + ' 件';
+    if (n === 0) {
+      sec.classList.add('empty');
+      var note = sec.querySelector('.todo-head span');
+      if (note) note.textContent = '今日の確認は終わりです';
+    }
+  }
+  function drop(t) { if (t) { t.style.display = 'none'; recount(); } }
   // 「あとで」: 何も記録せず、その項目をこの画面から畳むだけ（開き直すとまた出る）
   Array.prototype.forEach.call(document.querySelectorAll('[data-later]'), function (b) {
-    b.addEventListener('click', function () {
-      var t = b.closest('.task');
-      if (t) t.style.display = 'none';
+    b.addEventListener('click', function () { drop(b.closest('.task')); });
+  });
+
+  // 記録のボタン（`--serve` のときだけ）: ページを切り替えず、裏で /record へ送り、結果は右上の知らせに出す
+  var page = document.body.getAttribute('data-token');
+  var box = document.getElementById('toast');
+  if (!page || !box) return;
+  var timer = null;
+  function tell(text, bad) {
+    box.textContent = text;
+    box.className = 'toast show' + (bad ? ' bad' : '');
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(function () { box.className = 'toast'; }, bad ? 7000 : 3500);
+  }
+  function reply(res) {
+    return res.json().then(function (j) { return j; }, function () {
+      var j = {};
+      j.ok = false;
+      j.message = '記録の口から読めない応答が返りました（' + res.status + '）';
+      return j;
+    });
+  }
+  function recorded(b) {
+    var d = b.closest('dialog');
+    if (d) {
+      if (typeof d.close === 'function') d.close(); else d.removeAttribute('open');
+      var who = b.getAttribute('data-persona');
+      Array.prototype.forEach.call(document.querySelectorAll('section.todo .task'), function (t) {
+        if (who && t.getAttribute('data-persona') === who) t.style.display = 'none';
+      });
+      Array.prototype.forEach.call(d.querySelectorAll('button[data-do]'), function (x) { x.disabled = true; });
+      recount();
+      return;
+    }
+    var t = b.closest('section.todo .task');
+    if (t) { drop(t); return; }
+    var row = b.closest('.actions');
+    if (row) {
+      var done = document.createElement('span');
+      done.className = 'why';
+      done.textContent = '記録しました（開き直すと結果に反映されます）';
+      row.innerHTML = '';
+      row.appendChild(done);
+    }
+  }
+  document.addEventListener('click', function (ev) {
+    var b = ev.target.closest ? ev.target.closest('button[data-do]') : null;
+    if (!b || b.disabled) return;
+    ev.preventDefault();
+    var p = new URLSearchParams();
+    Object.keys(b.dataset).forEach(function (k) { p.set(k, b.dataset[k]); });
+    var wrap = b.closest('.rec');
+    var input = wrap ? wrap.querySelector('input.reason') : null;
+    if (input) {
+      var why = input.value.trim();
+      if (!why) {
+        tell((input.getAttribute('placeholder') || '理由') + 'を書いてから押してください', true);
+        input.focus();
+        return;
+      }
+      p.set('reason', why);
+    }
+    p.set('token', page);
+    b.disabled = true;
+    fetch('/record', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: p.toString(),
+      credentials: 'same-origin'
+    }).then(reply).then(function (j) {
+      b.disabled = false;
+      if (j && j.ok) {
+        recorded(b);
+        tell(j.message || '記録しました', false);
+      } else {
+        tell((j && (j.message || j.error)) || '記録できませんでした', true);
+      }
+    }, function () {
+      b.disabled = false;
+      tell('記録の口につながりませんでした（サーバが止まっていないか確かめてください）。何も記録していません', true);
     });
   });
 })();
@@ -1387,6 +1867,13 @@ pub fn render_page(script: &Script, base: Base<'_>, meta: &PageMeta<'_>) -> Stri
     };
     let entries: Vec<DiffEntry> = base_script.map(|b| diff(b, script)).unwrap_or_default();
     let changes_of_state: Vec<StateChange<'_>> = base_script.map(|b| state_changes(b, script)).unwrap_or_default();
+    // 前回見たときと比べるときだけ、そのあいだに付いた人の記録を出す
+    let last_visit = matches!(base, Base::LastVisit { .. });
+    let changes_of_human: Vec<HumanChange<'_>> = match &base {
+        Base::LastVisit { script: b, .. } => human_changes(b, script),
+        _ => Vec::new(),
+    };
+    let times: Option<&[AgentTimeRecord]> = last_visit.then_some(meta.agent_times.as_slice());
     let mut marks: BTreeMap<String, &'static str> = BTreeMap::new();
     for d in &entries {
         if let Some(m) = row_mark(d.kind) {
@@ -1400,16 +1887,24 @@ pub fn render_page(script: &Script, base: Base<'_>, meta: &PageMeta<'_>) -> Stri
 
     let active: Vec<&ScenarioEntry> = script.active_scenarios().collect();
     let declined: Vec<&ScenarioEntry> = script.scenarios.iter().filter(|e| e.declined).collect();
-    let bucket_of = |e: &ScenarioEntry| views.get(e.id.as_str()).map_or(Bucket::Todo, |v| Bucket::of(script, v));
+    let bucket_of = |e: &ScenarioEntry| views.get(e.id.as_str()).map_or(Bucket::Pending, |v| Bucket::of(script, v));
     let count = |b: Bucket| active.iter().filter(|e| bucket_of(e) == b).count();
-    let undetailed = active.iter().filter(|e| views.get(e.id.as_str()).is_some_and(|v| v.status == Status::Undetailed)).count();
-    let tasks = collect_tasks(script, &report, token);
+    let tasks = collect_tasks(script, &report, token, &meta.approved_personas);
 
     let mut h = String::new();
     h.push_str("<!doctype html>\n<html lang=\"ja\">\n<head>\n<meta charset=\"utf-8\">\n");
     h.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
     let _ = writeln!(h, "<title>{} の台本</title>", escape_html(&script.title()));
-    let _ = writeln!(h, "<style>{STYLE}</style>\n</head>\n<body>\n<div class=\"wrap\">");
+    let _ = writeln!(h, "<style>{STYLE}</style>\n</head>");
+    match token {
+        // `--serve`: 記録の送信に付ける合言葉はページに 1 つだけ埋め込む（ボタンの中のスクリプトが読む）
+        Some(tok) => {
+            let _ = writeln!(h, "<body data-record=\"{RECORD_PATH}\" data-token=\"{}\">", escape_html(tok));
+            h.push_str("<div id=\"toast\" class=\"toast\" role=\"status\" aria-live=\"polite\"></div>\n");
+        }
+        None => h.push_str("<body>\n"),
+    }
+    h.push_str("<div class=\"wrap\">\n");
 
     // 見出し
     let compare = match &base {
@@ -1448,14 +1943,17 @@ pub fn render_page(script: &Script, base: Base<'_>, meta: &PageMeta<'_>) -> Stri
     }
 
     // 2. 前回見たときからの変更（--since のときは、その版と比べた変更）
-    let n_changes = entries.len() + changes_of_state.len();
+    let n_changes = entries.len() + changes_of_state.len() + changes_of_human.len();
     let list_changes = |h: &mut String| {
         h.push_str("<div class=\"card changes\">\n");
         for d in &entries {
             h.push_str(&change_item(d, script));
         }
         for c in &changes_of_state {
-            h.push_str(&state_change_item(c, script));
+            h.push_str(&state_change_item(c, script, times));
+        }
+        for c in &changes_of_human {
+            h.push_str(&human_change_item(c, script, &meta.agent_times));
         }
         h.push_str("</div>\n");
     };
@@ -1495,27 +1993,16 @@ pub fn render_page(script: &Script, base: Base<'_>, meta: &PageMeta<'_>) -> Stri
     h.push_str("<h2>進み具合</h2>\n<div class=\"card progress\">\n");
     let total = active.len().max(1);
     let _ = writeln!(h, "<div class=\"bar\" title=\"{} 本\">", active.len());
-    for b in [Bucket::Done, Bucket::Work, Bucket::Need] {
+    for b in [Bucket::Done, Bucket::Work, Bucket::Need, Bucket::Pending, Bucket::Undetailed] {
         let n = count(b);
         if n > 0 {
-            let _ = writeln!(h, "<div style=\"width:{:.1}%;background:{}\"></div>", n as f64 * 100.0 / total as f64, b.color());
+            let _ = writeln!(h, "<div style=\"width:{:.1}%;background:{}\"></div>", n as f64 * 100.0 / total as f64, b.fill());
         }
     }
-    let todo_n = count(Bucket::Todo);
-    if todo_n > undetailed {
-        let _ = writeln!(h, "<div style=\"width:{:.1}%;background:#d9d6cc\"></div>", (todo_n - undetailed) as f64 * 100.0 / total as f64);
-    }
-    if undetailed > 0 {
-        let _ = writeln!(
-            h,
-            "<div style=\"width:{:.1}%;background:repeating-linear-gradient(45deg,#e7e5df 0 4px,#f3f2ee 4px 8px)\"></div>",
-            undetailed as f64 * 100.0 / total as f64
-        );
-    }
     h.push_str("</div>\n<div class=\"legend\">\n");
-    for b in [Bucket::Need, Bucket::Work, Bucket::Todo, Bucket::Done] {
-        let extra = if b == Bucket::Todo && undetailed > 0 { format!("（うち詳細なし {undetailed}）") } else { String::new() };
-        let _ = writeln!(h, "<span><i style=\"background:{}\"></i>{} <b>{}</b>{extra}</span>", b.color(), b.label(), count(b));
+    for b in [Bucket::Done, Bucket::Work, Bucket::Need, Bucket::Pending, Bucket::Undetailed] {
+        let swatch = if b == Bucket::Undetailed { "#e7e5df" } else { b.fill() };
+        let _ = writeln!(h, "<span><i style=\"background:{swatch}\"></i>{} <b>{}</b></span>", b.label(), count(b));
     }
     // 修正ループの順番待ち（空なら何も出さない）。
     let queued = crate::fix_queue::fix_queue(script).len();
@@ -1554,13 +2041,12 @@ pub fn render_page(script: &Script, base: Base<'_>, meta: &PageMeta<'_>) -> Stri
         h.push_str("<p class=\"none\">稼働中のシナリオはありません。</p>\n");
     }
     let order_of = |id: &str| active.iter().position(|e| e.id == id).unwrap_or(0);
-    for b in [Bucket::Need, Bucket::Work, Bucket::Todo, Bucket::Done] {
+    for b in [Bucket::Need, Bucket::Work, Bucket::Pending, Bucket::Undetailed, Bucket::Done] {
         let rows: Vec<&&ScenarioEntry> = active.iter().filter(|e| bucket_of(e) == b).collect();
         if active.is_empty() {
             break;
         }
-        let extra = if b == Bucket::Todo && undetailed > 0 { format!("（うち詳細なし {undetailed}）") } else { String::new() };
-        let title = format!("<span class=\"dot\" style=\"background:{}\"></span>{} {}{extra}", b.color(), b.label(), rows.len());
+        let title = format!("<span class=\"dot\" style=\"background:{}\"></span>{} {}", b.color(), b.label(), rows.len());
         h.push_str("<div class=\"group\">\n");
         if b == Bucket::Done && !rows.is_empty() {
             let names: Vec<String> = rows.iter().take(4).map(|e| inline(&e.summary)).collect();
@@ -1627,17 +2113,23 @@ pub fn render_page(script: &Script, base: Base<'_>, meta: &PageMeta<'_>) -> Stri
     if !pending.is_empty() {
         let _ = writeln!(h, "<div class=\"group-title\"><span class=\"dot\" style=\"background:var(--bad)\"></span>承認待ち {}</div>", pending.len());
         for (p, a) in &pending {
-            h.push_str(&persona_card(script, p, *a, meta.approved_personas.get(&p.id).map(String::as_str), token));
+            h.push_str(&persona_row(p, *a));
         }
     }
     if !approved.is_empty() {
         let _ = writeln!(h, "<div class=\"group-title\"><span class=\"dot\" style=\"background:var(--ok)\"></span>承認済み {}</div>", approved.len());
         for p in &approved {
-            h.push_str(&persona_card(script, p, ApprovalStatus::Approved, None, token));
+            h.push_str(&persona_row(p, ApprovalStatus::Approved));
         }
     }
-
     h.push_str("</div>\n");
+    // ペルソナのモーダル（「読む」「読んで承認する」で、ページを動かさずにその場で開く）
+    for (p, a) in &pending {
+        h.push_str(&persona_dialog(script, p, *a, meta.approved_personas.get(&p.id).map(String::as_str), token));
+    }
+    for p in &approved {
+        h.push_str(&persona_dialog(script, p, ApprovalStatus::Approved, None, token));
+    }
     let _ = writeln!(h, "<script>{SCRIPT}</script>");
     h.push_str("</body>\n</html>\n");
     h
@@ -1675,8 +2167,12 @@ mod tests {
         let html = render_page(&p.script, Base::Script(&p.script), &meta());
         assert!(html.starts_with("<!doctype html>"));
         let lower = html.to_lowercase();
-        for bad in ["http://", "https://", "<form", "<button", "<script src", "<link"] {
+        for bad in ["http://", "https://", "<form", "<script src", "<link"] {
             assert!(!lower.contains(bad), "{bad} が入っている");
+        }
+        // ボタンは開閉（「読む」「閉じる」）だけで、記録のボタンは無い
+        for word in ["承認する", "通った", "落ちた", "作り直しを頼む"] {
+            assert!(!html.contains(&format!(">{word}</button>")), "記録のボタン「{word}」がある");
         }
         assert!(html.contains("&lt;試す&gt; &amp; 見る"));
         assert!(html.contains("変更なし（HEAD と比べて）"));
@@ -1716,18 +2212,25 @@ mod tests {
     }
 
     #[test]
-    fn persona_card_puts_top_and_hate_first_and_folds_the_rest() {
+    fn persona_is_one_row_and_its_dialog_puts_top_and_hate_first_and_folds_the_rest() {
         let p = load("## シナリオ\n- `a-b` [P1] @solo: 試す\n");
         let html = render_page(&p.script, Base::Script(&p.script), &meta());
-        let card = between(&html, "<div class=\"card persona", "<script>");
-        assert!(card.contains("承認待ち · まだ承認していない"));
-        let top = card.find("ひとりで作る人。").unwrap();
-        let hate = card.find("待たされること").unwrap();
-        let det = card.find("<details").unwrap();
+        // 欄は 1 人 1 行（中身はその場に広げない）
+        let section = between(&html, "<h2 id=\"persona\">", "<dialog");
+        assert!(section.contains("承認待ち · まだ承認していない"));
+        assert!(section.contains("data-open-dialog=\"persona-dlg-solo\">読む</button>"));
+        assert!(!section.contains("ひとりで作る人。") && !section.contains("待たされること"));
+        // 中身はモーダルの中
+        let dlg = between(&html, "<dialog id=\"persona-dlg-solo\"", "</dialog>");
+        let top = dlg.find("ひとりで作る人。").unwrap();
+        let hate = dlg.find("待たされること").unwrap();
+        let det = dlg.find("<details").unwrap();
         assert!(top < det && hate < det);
-        let folded = &card[det..];
+        let folded = &dlg[det..];
         assert!(folded.contains("<h4>前提知識</h4>") && folded.contains("<code>git</code> が分かる"));
         assert!(folded.contains("<h4>しないこと</h4>") && folded.contains("設定を書くこと"));
+        // 書き出したページ（--out）では、モーダルに承認のボタンは無く、コマンドが出る
+        assert!(dlg.contains("<code>daihon approve persona solo</code>") && !dlg.contains("<form"));
     }
 
     #[test]
@@ -1788,26 +2291,44 @@ mod tests {
         let mut m = meta();
         m.token = Some("tok123");
         let html = render_page(&p.script, Base::FirstVisit, &m);
-        assert!(html.contains("action=\"/record\""));
-        assert!(html.contains("name=\"token\" value=\"tok123\""));
-        assert!(html.contains("name=\"persona\" value=\"solo\"") && html.contains(">承認する</button>"));
+        // フォームは使わず、ボタンの data-* と、ページに 1 つだけ埋め込んだ合言葉を、スクリプトが /record へ裏で送る
+        assert!(!html.contains("<form"));
+        assert!(html.contains("data-token=\"tok123\""));
+        assert!(html.contains("fetch('/record'") && html.contains("role=\"status\""));
+        assert!(html.contains("data-do=\"approve\" data-persona=\"solo\">承認する</button>"));
+        assert!(!html.contains("<script src="));
         assert!(!html.contains("<code>daihon approve persona solo</code>"));
+        // 承認のカードの「読んで承認する」で、ペルソナのモーダルが開き、その中でも承認できる
+        assert!(html.contains("data-open-dialog=\"persona-dlg-solo\">読んで承認する</button>"));
+        assert!(between(&html, "<dialog id=\"persona-dlg-solo\"", "</dialog>").contains(">承認する</button>"));
         let out = render_page(&p.script, Base::FirstVisit, &meta());
-        assert!(!out.contains("<form") && !out.contains("<button"));
+        assert!(!out.contains("<form"));
+        for word in ["承認する", "通った", "落ちた", "作り直しを頼む"] {
+            assert!(!out.contains(&format!(">{word}</button>")), "書き出したページに記録のボタン「{word}」がある");
+        }
+        assert!(out.contains("data-open-dialog=\"persona-dlg-solo\">読む</button>"));
         assert!(out.contains("daihon approve persona solo"));
     }
 
     #[test]
-    fn changed_persona_marks_only_changed_headings() {
+    fn changed_persona_marks_only_changed_lines() {
         let p = load("## シナリオ\n- `a-b` [P1] @solo: 試す\n");
         let persona = p.script.persona("solo").unwrap();
+        // 行を消しただけの見出しは、見出しに印
         let approved = persona.raw.replace("- 設定を書くこと\n", "- 設定を書くこと\n- 古い行\n");
         let now = persona_sections(&persona.raw);
         assert_eq!(changed_sections(&now, &approved), vec!["しないこと".to_string()]);
-        let card = persona_card(&p.script, persona, ApprovalStatus::Changed, Some(&approved), None);
-        assert!(card.contains("<h4>しないこと <span class=\"tag t-chg\""));
-        assert!(card.contains("<h4>前提知識</h4>"));
-        assert!(card.contains("前回の承認から書き換わった"));
+        let dlg = persona_dialog(&p.script, persona, ApprovalStatus::Changed, Some(&approved), None);
+        assert!(dlg.contains("<h4>しないこと <span class=\"tag t-chg\""));
+        assert!(dlg.contains("<h4>前提知識</h4>"));
+        assert!(dlg.contains("前回の承認から書き換わった"));
+        assert!(dlg.contains("<details class=\"folded\" open>"));
+        // 足した行には、その行にだけ印
+        let approved = persona.raw.replace("- 設定を書くこと\n", "");
+        let dlg = persona_dialog(&p.script, persona, ApprovalStatus::Changed, Some(&approved), None);
+        assert_eq!(dlg.matches("t-chg").count(), 1, "{dlg}");
+        assert!(dlg.contains("<li><span class=\"changed\">設定を書くこと</span> <span class=\"tag t-chg\""));
+        assert!(dlg.contains("<h4>しないこと</h4>"));
     }
 
     #[test]
