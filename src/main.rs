@@ -524,6 +524,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             unmet,
             box_path,
         } => {
+            // 開発役（エージェント）の目印のある環境からは、人の記録を付けない。
+            if let Err(msg) = daihon_core::human_log::refuse_if_agent("チェックの結果") {
+                bail!(msg);
+            }
             if dir.is_none()
                 && let Some(mut project) = v2cmd::open_if_v2(&workdir)
             {
@@ -578,6 +582,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
 
         Commands::Approve { action } => match action {
             ApproveAction::Persona { id, by } => {
+                if let Err(msg) = daihon_core::human_log::refuse_if_agent("ペルソナの承認") {
+                    bail!(msg);
+                }
                 let mut project = v2cmd::open_if_v2(&workdir)
                     .ok_or_else(|| anyhow::anyhow!("ペルソナの承認は v2 の台本だけで使えます"))?;
                 project.approve_persona(&id, &by, None)?;

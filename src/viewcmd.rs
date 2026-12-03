@@ -44,6 +44,8 @@ pub fn serve(workdir: &Path, since: Option<&str>, visit_gap: Duration, port: u16
     let mut opts = daihon_core::viewserve::ServeOptions::new(daihon_core::viewserve::new_page_token());
     opts.since = since.map(str::to_string);
     opts.visit_gap = visit_gap;
+    // エージェント（修正ループの開発役など）の目印のある環境で出したページは、記録の送信を断る。
+    opts.agent_mark = daihon_core::human_log::agent_mark();
 
     let url = format!("http://127.0.0.1:{port}/");
     println!("台本のページを出しています: {url}");
@@ -51,6 +53,12 @@ pub fn serve(workdir: &Path, since: Option<&str>, visit_gap: Duration, port: u16
     match since {
         Some(rev) => println!("  比べる版: {rev}"),
         None => println!("  比べる相手: 前回ページを見た時点（{} 分以上あいたら新しい見た回にする）", visit_gap.as_secs() / 60),
+    }
+    if let Some(mark) = &opts.agent_mark {
+        println!(
+            "  開発役（エージェント）の目印（{}={mark}）があるので、記録のボタンの送信は断ります（人の記録は人だけが付けます）",
+            daihon_core::human_log::AGENT_MARK_ENV
+        );
     }
     println!("  承認と人の確認は、ページのボタンで記録できます（台本の中身は書き換えません）。");
     println!("別の Mac から見るとき: その Mac のターミナルで次を打ち（つないだままにする）、ブラウザで http://localhost:{port}/ を開く");

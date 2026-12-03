@@ -65,7 +65,7 @@ v1 の台本（`scenarios/*.md`）は移さなくてもそのまま使えます�
 | `daihon status [--json]` | シナリオ一覧と進み具合（v2: ペルソナ・シナリオ 1 行・根拠・先行調査・人の確認・未仕分けの発見） |
 | `daihon context [--scenario <id>] [--for worker\|yakusha] [--json]` | 次のシナリオについて、作業エージェント（または Yakusha）に渡すもの |
 | `daihon check <シナリオ> <チェック> --pass\|--fail\|--reset` | 人が確かめた結果を記録する（v2 は `state/` に `by: human`、v1 は本文に書き戻す）。`daihon check spike <id> --go\|--conditional <条件>\|--no-go --reason <根拠> [--unmet p1,p2]` で先行調査の結果（`--unmet` は満たせなかった合格条件） |
-| `daihon approve persona <id>` | ペルソナを承認する（v2） |
+| `daihon approve persona <id>` | ペルソナを承認する（v2）。`daihon check` と同じく、エージェントの目印（空でない環境変数 `DAIHON_AGENT`。Kantoku が修正ループの開発役に付ける）のある環境からは断り、状態を変えない（`daihon view --serve` のページの記録も同じ）。人の記録を書いたら、書いたファイルのハッシュを git の管理フォルダの `daihon/human-records.log` に控える（開発役が動いているあいだの人の記録を、Kantoku が失格に数えないため） |
 | `daihon diff [--since <ref>] [--json]` | git の 2 つの時点のシナリオ一覧を比べる（v2） |
 | `daihon view [--out <file>\|--serve [--port 8787]] [--since <ref>] [--visit-gap 30m]` | 1 枚の HTML にする（v2）。一番上に「あなたがやること」（承認・人の確認・判断）、続いて前回見たときからの変更（足した・変えた・見送ったシナリオと、落ちた確認・先行調査の結果。commit していないものも含む）、進み具合、シナリオ、ペルソナ。既定では前回ページを見た回の最後と比べる（前にページを出してから `--visit-gap`（既定 30 分）あいたら新しい回。見た時点は手元の `.daihon/` にだけ覚える）。`--since <ref>` ならその版と比べる。`--out` のページにはボタンが無く記録のコマンドが出る。`--serve` は 127.0.0.1 だけで待ち受け、開き直すたびに読み直し、承認と人の確認をボタンで記録できる（ページに埋め込んだ合言葉があるときだけ受け付け、書くのは状態だけ）。ページと記録の受け口は daihon-core の `page`・`viewserve`・`visit` にある |
 | `daihon spec` | 形式の仕様を出す |

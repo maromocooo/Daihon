@@ -4,6 +4,8 @@
 //! - `POST /record`: ページの記録のボタンの送信。合言葉が付いていて合うときだけ受け付け、無い・違うときは 403 で断って何も書かない
 //! - そのほかの `POST`・`PUT` など: 405。`GET /record` も 405（GET では何も記録しない）
 //! - `Host` が手元（`localhost`・`127.0.0.1`・`[::1]`）でない要求は 403（DNS の付け替えでほかのサイトから読まれないように）
+//! - エージェントの目印（[`crate::human_log::AGENT_MARK_ENV`]）のある環境で出したサーバ（[`ServeOptions::agent_mark`]）は、
+//!   `POST /record` を 403 と理由の JSON（`{"ok":false,"error":"…"}`）で断り、何も書かない（開発役からは人の記録ができない）
 //!
 //! 記録できるのは状態だけ（承認・チェックの記録・発見）。台本の中身（仕様・ペルソナ・一覧・詳細・先行調査・仕分け）を書き換える口は無い。
 //! 書き込みは [`Project::approve_persona`]・[`Project::record_check`]・[`Project::record_foundation`]・[`Project::add_finding`] だけを使い、
@@ -40,11 +42,14 @@ pub struct ServeOptions {
     pub visit_gap: Duration,
     /// このサーバの合言葉（ページに埋め込み、記録の送信に付いてくるのを確かめる）。
     pub token: String,
+    /// サーバを出した環境に付いていたエージェントの目印（[`crate::human_log::agent_mark`]）。
+    /// あれば記録の送信を断る。`daihon view --serve` は起動した環境から読む。
+    pub agent_mark: Option<String>,
 }
 
 impl ServeOptions {
     pub fn new(token: String) -> Self {
-        Self { since: None, visit_gap: DEFAULT_VISIT_GAP, token }
+        Self { since: None, visit_gap: DEFAULT_VISIT_GAP, token, agent_mark: None }
     }
 }
 
@@ -79,6 +84,12 @@ pub struct ViewResponse {
 impl ViewResponse {
     fn text(status: u16, reason: &'static str, body: impl Into<String>) -> Self {
         Self { status, reason, content_type: "text/plain; charset=utf-8", body: body.into().into_bytes(), allow: None }
+    }
+
+    fn json(status: u16, reason: &'static str, body: &serde_json::Value) -> Self {
+        let mut text = body.to_string();
+        text.push('\n');
+        Self { status, reason, content_type: "application/json; charset=utf-8", body: text.into_bytes(), allow: None }
     }
 
     fn html(status: u16, reason: &'static str, body: String) -> Self {
@@ -328,6 +339,10 @@ pub fn handle_request(root: &Path, opts: &ServeOptions, req: &ViewRequest) -> Vi
             }
         }
         ("POST", p) if p == RECORD_PATH => {
+            if let Some(mark) = &opts.agent_mark {
+                let msg = crate::human_log::agent_refusal("ページからの送信", mark);
+                return ViewResponse::json(403, "Forbidden", &serde_json::json!({ "ok": false, "error": msg }));
+            }
             if req.body.len() > MAX_BODY {
                 return ViewResponse::text(413, "Payload Too Large", "送られた中身が大きすぎます\n");
             }
@@ -398,5 +413,25 @@ mod tests {
         }
         r.headers = vec![("Host".into(), "evil.example:8787".into())];
         assert!(!local_host(&r));
+    }
+
+    #[test]
+    fn marked_server_refuses_records_with_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut opts = ServeOptions::new("t0k3n".into());
+        opts.agent_mark = Some("kantoku-developer".into());
+        let req = ViewRequest {
+            method: "POST".into(),
+            target: RECORD_PATH.into(),
+            headers: vec![("Host".into(), "127.0.0.1:18786".into())],
+            body: b"token=t0k3n&do=pass&scenario=done-notify&check=s2-c2".to_vec(),
+        };
+        let res = handle_request(dir.path(), &opts, &req);
+        assert_eq!(res.status, 403);
+        assert!(res.content_type.starts_with("application/json"));
+        let v: serde_json::Value = serde_json::from_slice(&res.body).unwrap();
+        assert_eq!(v["ok"], serde_json::json!(false));
+        assert!(v["error"].as_str().unwrap().contains("開発役"));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "何も書かない");
     }
 }

@@ -9,6 +9,7 @@
 //! - 差分: [`diff`]。git の過去の時点の台本は [`git_source_at`]・[`Project::at_git_rev`]、比べる相手がないときは [`Project::empty_v2`]
 //! - ブラウザで見る 1 枚のページ: [`build_page`]・[`render_page`]・[`page_from_root`]（`daihon view` と Kantoku のアプリが使う）。
 //!   見た回の記録は [`visit`]、`--serve` の受け口（合言葉の確かめと記録の書き込み）は [`viewserve`]
+//! - 人の記録の控えと、エージェントの目印（人の記録を断る）: [`human_log`]
 //! - 仕様の本文: [`SPEC_MARKDOWN`]
 //!
 //! `model` は v1（1 ファイル 1 シナリオ）の厳密な読み書きと形式チェック（従来の `daihon::model`）。
@@ -19,6 +20,7 @@ pub mod derive;
 pub mod diff;
 pub mod fix_queue;
 pub mod git;
+pub mod human_log;
 pub mod issue;
 pub mod legacy;
 pub(crate) mod md;
