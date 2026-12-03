@@ -113,6 +113,32 @@ pub(crate) fn validate_v2(script: &Script) -> Vec<Issue> {
                     }
                 }
             }
+            // 補助行 `spike:`（15.6）: manual のチェックにだけ、存在する先行調査を指して書ける。
+            for c in e.checks().filter(|c| !c.spikes.is_empty()) {
+                let line = Some(if c.spike_line > 0 { c.spike_line } else { c.line });
+                if c.mode != Mode::Manual {
+                    out.push(Issue::new(
+                        "V2-CHECK-SPIKE",
+                        Some(&d.path),
+                        line,
+                        format!(
+                            "`{}` の `{}` は自動のチェックです。`spike:` の補助行は人の確認（manual）のチェックにだけ書けます",
+                            e.id, c.id
+                        ),
+                    ));
+                    continue;
+                }
+                for s in &c.spikes {
+                    if !spike_ids.contains(s.as_str()) {
+                        out.push(Issue::new(
+                            "V2-CHECK-SPIKE",
+                            Some(&d.path),
+                            line,
+                            format!("`{}` の `{}` の `spike:` が、存在しない先行調査 `{s}` を指しています", e.id, c.id),
+                        ));
+                    }
+                }
+            }
             for r in &d.requirements {
                 if !covered.contains(r.id.as_str()) {
                     out.push(Issue::new("V2-REQ-UNCOVERED", Some(&d.path), Some(r.line), format!("要件 `{}` を覆うチェックがありません", r.id)));

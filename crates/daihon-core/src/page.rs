@@ -23,7 +23,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::common::persona_hash;
-use crate::derive::{ApprovalStatus, CheckStatus, CheckView, ScenarioView, SpikeStatus, Status, StatusReport, approval_status, status_report};
+use crate::derive::{
+    ApprovalStatus, CheckStatus, CheckView, ConditionalGuide, ScenarioView, SpikeStatus, SpikeView, Status, StatusReport, approval_status,
+    linked_go_reason, spike_go_command, status_report,
+};
 use crate::diff::{DiffEntry, DiffKind, diff};
 use crate::project::{CoreError, CoreResult, Project};
 use crate::script::{Dependency, Mode, Persona, ScenarioEntry, Script, Version};
@@ -520,6 +523,105 @@ fn check_forms(token: &str, scenario: &str, check: &str, foundation: bool) -> Ve
     vec![rec_form(token, &with("pass"), "通った", "ok", false), rec_form(token, &with("fail"), "落ちた", "bad", true)]
 }
 
+/// 条件つき可の先行調査の「可に上げる」のボタン（根拠を 1 行書く欄つき）。`prefill` は欄に入れておく根拠。
+fn spike_go_form(token: &str, spike: &str, prefill: Option<&str>) -> String {
+    let mut h = format!("<form class=\"rec\" method=\"post\" action=\"{RECORD_PATH}\">");
+    let _ = write!(h, "<input type=\"hidden\" name=\"token\" value=\"{}\">", escape_html(token));
+    h.push_str("<input type=\"hidden\" name=\"do\" value=\"spike-go\">");
+    let _ = write!(h, "<input type=\"hidden\" name=\"spike\" value=\"{}\">", escape_html(spike));
+    let value = prefill.map(|v| format!(" value=\"{}\"", escape_html(v))).unwrap_or_default();
+    let _ = write!(
+        h,
+        "<input type=\"text\" name=\"reason\" class=\"reason\" placeholder=\"条件が満たされた根拠（1 行）\"{value} required>"
+    );
+    h.push_str("<button type=\"submit\" class=\"btn ok\">可に上げる</button></form>");
+    h
+}
+
+/// 人の確認のカードに添える「この 1 回で済むもの」（土台の確認と、つながった先行調査の残りの条件）。
+fn also_done_line(report: &StatusReport, c: &CheckView) -> Option<String> {
+    let mut parts = Vec::new();
+    if c.is_foundation && c.foundation_confirmed == Some(false) {
+        parts.push("土台の確認（通ったと記録すれば、土台の確認も製品で済む）".to_string());
+    }
+    for s in c.spikes.iter().filter_map(|id| report.spikes.iter().find(|s| &s.id == id)) {
+        if !matches!(s.conditional_guide(), Some(ConditionalGuide::Waiting(_))) {
+            continue;
+        }
+        let cond = s.conditions.as_deref().map(|c| format!("（{}）", inline(c))).unwrap_or_default();
+        parts.push(format!(
+            "先行調査 {}「{}」の残りの条件{cond}。通ったと記録すれば、先行調査も可に上がる",
+            escape_html(&s.id),
+            inline(&s.question)
+        ));
+    }
+    (!parts.is_empty()).then(|| format!("<b>この 1 回で済むもの：</b>{}", parts.join(" / ")))
+}
+
+/// 条件つき可の先行調査の「判断」のカード。つながった人の確認がまだなら `None`（その人の確認に添える）。
+fn conditional_spike_task(script: &Script, s: &SpikeView, token: Option<&str>) -> Option<Task> {
+    let guide = s.conditional_guide()?;
+    let cond = inline(s.conditions.as_deref().unwrap_or("（書かれていない）"));
+    let mut body = vec![format!("結果は <b>条件つき可</b>。条件：{cond}")];
+    if !s.scenarios.is_empty() {
+        body.push(format!("影響するシナリオ：{}", scenario_names(script, &s.scenarios)));
+    }
+    match guide {
+        ConditionalGuide::Waiting(_) => None,
+        ConditionalGuide::Unlinked => {
+            if token.is_some() {
+                body.push("条件が満たされたら、根拠を 1 行書いて「可に上げる」を押してください".into());
+            } else {
+                body.push("条件が満たされたら、根拠を 1 行つけて可に上げます".into());
+            }
+            let mut t = Task::new(
+                "判断",
+                format!("先行調査「{}」が条件つき可", inline(&s.question)),
+                format!("先行調査 {} · 条件つき可", escape_html(&s.id)),
+                body,
+            );
+            t.commands.push(("条件が満たされたら可に上げる".into(), spike_go_command(&s.id, "<根拠>")));
+            if let Some(tok) = token {
+                t.buttons.push(spike_go_form(tok, &s.id, None));
+                t.later = true;
+            }
+            t.consult.push(("Sakka と相談するとき".into(), format!("sakka consult --spike {}", s.id)));
+            Some(t)
+        }
+        ConditionalGuide::Confirmed(link) => {
+            let at = link.passed_at.as_deref().filter(|a| !a.is_empty()).map(|a| format!("（{}）", short_time(a))).unwrap_or_default();
+            body.push(format!(
+                "残りの条件は {} の {} でもう確かめました（あなたが実機で通した記録{at}）。その記録を根拠に可に上げます",
+                escape_html(&link.scenario),
+                escape_html(&link.check)
+            ));
+            let reason = linked_go_reason(&link.scenario, &link.check);
+            let mut t = Task::new(
+                "判断",
+                format!("先行調査「{}」の残りの条件は確かめ済み", inline(&s.question)),
+                format!("先行調査 {} · 条件つき可", escape_html(&s.id)),
+                body,
+            );
+            t.commands.push(("可に上げる".into(), spike_go_command(&s.id, &reason)));
+            if let Some(tok) = token {
+                t.buttons.push(spike_go_form(tok, &s.id, Some(&reason)));
+                t.later = true;
+            }
+            Some(t)
+        }
+    }
+}
+
+fn scenario_names(script: &Script, ids: &[String]) -> String {
+    ids.iter()
+        .map(|id| match script.scenario(id) {
+            Some(e) => format!("「{}」", inline(&e.summary)),
+            None => escape_html(id),
+        })
+        .collect::<Vec<_>>()
+        .join("、")
+}
+
 fn approve_form(token: &str, persona: &str) -> String {
     rec_form(token, &[("do", "approve"), ("persona", persona)], "承認する", "ok", false)
 }
@@ -655,19 +757,23 @@ fn collect_tasks(script: &Script, report: &StatusReport, token: Option<&str>) ->
             }
         }
     }
-    // 判断: 条件つき可・不可・期限切れの先行調査（ボタンは付けず、Sakka との相談の打ち方を出す）
+    // 判断: 条件つき可・不可・期限切れの先行調査。条件つき可は、条件が満たされたときに可に上げる手だて
+    // （`--serve` ではボタン、`--out` では打ち方）も出す。人の確認につながっていて、その確認がまだなら
+    // ここには出さず、その人の確認のカードに「この 1 回で済むもの」として添える。
     for s in report_spikes {
+        if s.status == SpikeStatus::Conditional {
+            if let Some(t) = conditional_spike_task(script, s, token) {
+                decide.push(t);
+            }
+            continue;
+        }
         let what = match s.status {
-            SpikeStatus::Conditional => "条件つき可",
             SpikeStatus::NoGo => "不可",
             SpikeStatus::Open if s.overdue => "期限切れ",
             _ => continue,
         };
         let mut body = Vec::new();
         match s.status {
-            SpikeStatus::Conditional => {
-                body.push(format!("結果は <b>条件つき可</b>。条件：{}", inline(s.conditions.as_deref().unwrap_or("（書かれていない）"))));
-            }
             SpikeStatus::NoGo => body.push("結果は <b>不可</b>。続け方（別の方式・範囲を縮める・見送る）を決めます".into()),
             _ => body.push(format!(
                 "期限（{}）を過ぎても結果がありません。続行・別の方式・範囲を縮める、のどれにするかを決めます",
@@ -675,15 +781,7 @@ fn collect_tasks(script: &Script, report: &StatusReport, token: Option<&str>) ->
             )),
         }
         if !s.scenarios.is_empty() {
-            let names: Vec<String> = s
-                .scenarios
-                .iter()
-                .map(|id| match script.scenario(id) {
-                    Some(e) => format!("「{}」", inline(&e.summary)),
-                    None => escape_html(id),
-                })
-                .collect();
-            body.push(format!("影響するシナリオ：{}", names.join("、")));
+            body.push(format!("影響するシナリオ：{}", scenario_names(script, &s.scenarios)));
         }
         let mut t = Task::new(
             "判断",
@@ -739,7 +837,9 @@ fn collect_tasks(script: &Script, report: &StatusReport, token: Option<&str>) ->
                 if c.foundation_confirmed == Some(true) {
                     sub.push_str(" · 土台は確認済み");
                 }
-                let mut t = Task::new("人の確認", format!("「{}」を実機で確かめる", inline(&v.summary)), sub, op_exp_lines(&c.text));
+                let mut body = op_exp_lines(&c.text);
+                body.extend(also_done_line(report, c));
+                let mut t = Task::new("人の確認", format!("「{}」を実機で確かめる", inline(&v.summary)), sub, body);
                 t.commands.push(("通ったら".into(), format!("daihon check {} {} --pass", v.id, c.id)));
                 t.commands.push(("落ちたら".into(), format!("daihon check {} {} --fail --reason {}", v.id, c.id, shell_quote("<何が起きたか>"))));
                 if let Some(tok) = token {

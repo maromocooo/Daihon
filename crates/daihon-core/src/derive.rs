@@ -181,6 +181,9 @@ pub struct CheckView {
     pub history: Vec<Record>,
     /// 土台確認済みか（`[foundation]` のチェックだけ）。
     pub foundation_confirmed: Option<bool>,
+    /// 補助行 `spike:` でつながった先行調査（このチェックを人が通せば残りの条件が満たされる）。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub spikes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -278,6 +281,58 @@ pub struct SpikeView {
     pub r#box: Option<String>,
     /// この先行調査に依存する稼働中のシナリオ。
     pub scenarios: Vec<String>,
+    /// 補助行 `spike:` でこの先行調査につながった、稼働中のシナリオの人の確認（15.6）。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<SpikeLink>,
+}
+
+/// 先行調査の残りの条件を確かめる人の確認 1 つ（補助行 `spike:`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SpikeLink {
+    pub scenario: String,
+    pub check: String,
+    /// 今の定義で、人の記録で通っているときの、その日時（通っていなければ `None`）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub passed_at: Option<String>,
+}
+
+/// 条件つき可の先行調査を、人にどう見せるか（19.4・15.6）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConditionalGuide<'a> {
+    /// 人の確認につながっていない。「判断」に条件と、可に上げる手だてを出す。
+    Unlinked,
+    /// つながった人の確認がまだ。「判断」には出さず、その人の確認に「この 1 回で済むもの」として添える。
+    Waiting(Vec<&'a SpikeLink>),
+    /// つながった人の確認がもう人の記録で通っているのに、条件つき可のまま。
+    /// 通った記録を根拠にした可に上げる手だてを 1 つだけ出す。
+    Confirmed(&'a SpikeLink),
+}
+
+impl SpikeView {
+    /// 条件つき可のときの見せ方。条件つき可でなければ `None`。
+    pub fn conditional_guide(&self) -> Option<ConditionalGuide<'_>> {
+        if self.status != SpikeStatus::Conditional {
+            return None;
+        }
+        if self.links.is_empty() {
+            return Some(ConditionalGuide::Unlinked);
+        }
+        match self.links.iter().find(|l| l.passed_at.is_some()) {
+            Some(l) => Some(ConditionalGuide::Confirmed(l)),
+            None => Some(ConditionalGuide::Waiting(self.links.iter().collect())),
+        }
+    }
+}
+
+/// つながった人の確認を通したことを根拠に、先行調査を可に上げるときの根拠の文。
+pub fn linked_go_reason(scenario: &str, check: &str) -> String {
+    format!("{scenario} の {check} を人が実機で通したので、残りの条件も満たされた")
+}
+
+/// 先行調査を可に上げる記録の打ち方（`daihon check spike <id> --go --reason <根拠>`）。
+/// `reason` は 1 引数になるように単引用符で囲む。
+pub fn spike_go_command(spike: &str, reason: &str) -> String {
+    format!("daihon check spike {spike} --go --reason '{}'", reason.replace('\'', "'\\''"))
 }
 
 /// ペルソナの承認（19.6）。
@@ -453,6 +508,7 @@ fn base_view(script: &Script, e: &ScenarioEntry) -> ScenarioView {
                 foundation: entry.and_then(|x| x.foundation.clone()),
                 history: entry.map(|x| x.history.clone()).unwrap_or_default(),
                 foundation_confirmed,
+                spikes: c.spikes.clone(),
             });
         }
         inputs.push(input);
@@ -471,6 +527,22 @@ fn base_view(script: &Script, e: &ScenarioEntry) -> ScenarioView {
     }
     view.status = scenario.into();
     view
+}
+
+/// 補助行 `spike:` で先行調査 `spike` につながった、稼働中のシナリオの人の確認。
+fn spike_links(script: &Script, spike: &str) -> Vec<SpikeLink> {
+    let mut out = Vec::new();
+    for e in script.active_scenarios() {
+        let st = script.state.scenarios.get(&e.id);
+        for c in e.checks().filter(|c| c.mode == Mode::Manual && c.spikes.iter().any(|s| s == spike)) {
+            let rec = st.and_then(|s| s.checks.get(&c.id)).and_then(|x| x.result.as_ref());
+            let passed_at = rec
+                .filter(|r| r.by == By::Human && check_status(c, Some(r)) == CheckStatus::Passed)
+                .map(|r| r.at.clone().unwrap_or_default());
+            out.push(SpikeLink { scenario: e.id.clone(), check: c.id.clone(), passed_at });
+        }
+    }
+    out
 }
 
 /// 導出した状態の一覧。`today` は先行調査の期限切れの判定に使う。
@@ -521,6 +593,7 @@ pub fn status_report_at(script: &Script, today: NaiveDate) -> StatusReport {
                     .filter(|e| e.after.contains(&Dependency::Spike(s.id.clone())))
                     .map(|e| e.id.clone())
                     .collect(),
+                links: spike_links(script, &s.id),
             }
         })
         .collect();

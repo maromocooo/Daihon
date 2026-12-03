@@ -644,6 +644,8 @@ pub(crate) fn parse_check_line(line: &str, no: usize, p: Option<&str>, issues: &
         operation,
         expect,
         covers: Vec::new(),
+        spikes: Vec::new(),
+        spike_line: 0,
         line: no,
         def_hash,
     })
@@ -772,8 +774,17 @@ pub(crate) fn parse_detail(text: &str, rel: &str, stem: &str, issues: &mut Vec<I
                             (None, _) => issues.push(Issue::new("V2-CHECK-COVERS", p, Some(no), "`covers:` の前にチェックがありません")),
                             (_, Err(())) => issues.push(Issue::new("V2-CHECK-COVERS", p, Some(no), "`covers:` の値が空、または空の要素があります")),
                         },
+                        // 補助行 `spike:`（15.6）。人の確認かどうか・先行調査があるかは validate で見る。
+                        Some(("spike", value)) => match (step.checks.last_mut(), split_list(value)) {
+                            (Some(check), Ok(items)) => {
+                                check.spikes.extend(items);
+                                check.spike_line = no;
+                            }
+                            (None, _) => issues.push(Issue::new("V2-CHECK-SPIKE", p, Some(no), "`spike:` の前にチェックがありません")),
+                            (_, Err(())) => issues.push(Issue::new("V2-CHECK-SPIKE", p, Some(no), "`spike:` の値が空、または空の要素があります")),
+                        },
                         Some(("reason", _)) => issues.push(Issue::new("V2-DETAIL-STEP", p, Some(no), "v2 では `reason:` を書きません（理由は state/ に記録する）")),
-                        Some((key, _)) => issues.push(Issue::new("V2-CHECK-COVERS", p, Some(no), format!("チェックの補助行は `covers:` だけです（実際: `{key}`）"))),
+                        Some((key, _)) => issues.push(Issue::new("V2-CHECK-COVERS", p, Some(no), format!("チェックの補助行は `covers:` と `spike:` だけです（実際: `{key}`）"))),
                         None => issues.push(Issue::new("V2-DETAIL-STEP", p, Some(no), format!("ステップの中に解釈できない行があります: {line}"))),
                     }
                     continue;

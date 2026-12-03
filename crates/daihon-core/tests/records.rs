@@ -116,6 +116,43 @@ fn unknown_keys_survive_a_write() {
 }
 
 #[test]
+fn human_pass_of_a_foundation_check_also_confirms_the_foundation_on_the_product() {
+    let (tmp, mut p) = temp_v2();
+    // 見本の done-notify の s1-c1 から、試作での土台確認の記録を外す。
+    let path = tmp.path().join("daihon/state/scenarios/done-notify.json");
+    let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    v["checks"].as_object_mut().unwrap().remove("s1-c1");
+    std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap()).unwrap();
+    p.reload().unwrap();
+    assert_eq!(status_report(&p.script).scenario("done-notify").unwrap().foundation_pending, vec!["s1-c1".to_string()]);
+
+    // 落ちたと記録しても土台確認は付かない。
+    p.record_check("done-notify", "s1-c1", CheckRecord::new(RecordState::Failed, By::Human).actor("owner").summary("出なかった"))
+        .unwrap();
+    assert!(p.script.state.scenarios["done-notify"].checks["s1-c1"].foundation.is_none());
+
+    let mut rec = CheckRecord::new(RecordState::Passed, By::Human).actor("owner");
+    rec.evidence.device = Some("macOS のノート PC".into());
+    p.record_check("done-notify", "s1-c1", rec).unwrap();
+    let reread = Project::open(tmp.path()).unwrap();
+    let ce = &reread.script.state.scenarios["done-notify"].checks["s1-c1"];
+    let f = ce.foundation.as_ref().expect("土台確認も記録される");
+    assert_eq!((f.state, f.by), (RecordState::Passed, By::Human));
+    assert_eq!(f.evidence.target.as_deref(), Some("product"));
+    assert_eq!(f.evidence.device.as_deref(), Some("macOS のノート PC"));
+    assert_eq!(ce.result.as_ref().unwrap().state, RecordState::Passed);
+    assert!(status_report(&reread.script).scenario("done-notify").unwrap().foundation_pending.is_empty());
+    let bad: Vec<_> = reread.report.issues.iter().filter(|i| i.path.as_deref().is_some_and(|p| p.contains("done-notify"))).collect();
+    assert!(bad.is_empty(), "{bad:?}");
+
+    // 今の定義で通った土台確認（試作で確かめたもの）は残す。
+    let (_tmp2, mut p2) = temp_v2();
+    p2.record_check("done-notify", "s1-c1", CheckRecord::new(RecordState::Passed, By::Human).actor("owner")).unwrap();
+    let f2 = p2.script.state.scenarios["done-notify"].checks["s1-c1"].foundation.clone().unwrap();
+    assert_eq!(f2.evidence.target.as_deref(), Some("prototypes/notify-permission/"));
+}
+
+#[test]
 fn foundation_spike_approval_finding_rehearsal_gap() {
     let (tmp, mut p) = temp_v2();
     // 土台確認は [foundation] のチェックだけ、target が要る。
@@ -449,4 +486,127 @@ fn record_check_keeps_records_written_by_another_writer_after_open() {
     assert_eq!(h.by, By::Human);
     assert_eq!(h.state, RecordState::Failed);
     assert_eq!(st.checks["s1-c2"].result.as_ref().unwrap().by, By::Script);
+}
+
+/// 見本の done-notify の s1-c1 から土台確認を外し、補助行 `spike: notify-permission` を足す。
+fn link_s1_c1_to_notify_permission(root: &Path, drop_foundation: bool) {
+    if drop_foundation {
+        let path = root.join("daihon/state/scenarios/done-notify.json");
+        let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        v["checks"].as_object_mut().unwrap().remove("s1-c1");
+        std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap()).unwrap();
+    }
+    let md = root.join("daihon/scenarios/done-notify.md");
+    let text = std::fs::read_to_string(&md).unwrap();
+    let text = text.replacen("  - covers: r1\n", "  - covers: r1\n  - spike: notify-permission\n", 1);
+    std::fs::write(&md, text).unwrap();
+}
+
+fn page_text(root: &Path) -> String {
+    let html = daihon_core::page_from_root(root, None).unwrap();
+    let mut out = String::new();
+    let mut in_tag = false;
+    for ch in html.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                out.push(' ');
+            }
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out.replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+}
+
+#[test]
+fn unlinked_conditional_spike_shows_how_to_raise_it_and_the_button_records_go() {
+    let (tmp, _p) = temp_v2();
+    let text = page_text(tmp.path());
+    assert!(text.contains("daihon check spike notify-permission --go --reason '<根拠>'"), "{text}");
+    assert!(text.contains("sakka consult --spike notify-permission"));
+
+    // 根拠が空なら断って、状態を変えない。
+    let path = tmp.path().join("daihon/state/spikes/notify-permission.json");
+    let before = std::fs::read_to_string(&path).unwrap();
+    let mut p = Project::open(tmp.path()).unwrap();
+    assert!(p.record_spike_go("notify-permission", "  ", None).is_err());
+    assert_eq!(before, std::fs::read_to_string(&path).unwrap());
+
+    let fields: Vec<(String, String)> = [("do", "spike-go"), ("spike", "notify-permission"), ("reason", "2 つの端末アプリで出た")]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    let action = daihon_core::RecordAction::from_form(&fields).unwrap();
+    daihon_core::apply_record(tmp.path(), &action).unwrap();
+    let st = Project::open(tmp.path()).unwrap().script.state.spikes["notify-permission"].clone();
+    assert_eq!((st.current.result, st.current.by), (SpikeVerdict::Go, By::Human));
+    assert_eq!(st.current.evidence.summary.as_deref(), Some("2 つの端末アプリで出た"));
+    assert_eq!(st.history.last().unwrap().result, SpikeVerdict::Conditional);
+    let after = page_text(tmp.path());
+    let i = after.find("notify-permission · 条件つき可").map(|i| after[i.saturating_sub(300)..].chars().take(200).collect::<String>());
+    assert!(i.is_none(), "{i:?}");
+}
+
+#[test]
+fn spike_subline_links_a_manual_check_and_a_human_pass_raises_the_spike() {
+    let (tmp, _p) = temp_v2();
+    link_s1_c1_to_notify_permission(tmp.path(), true);
+    let mut p = Project::open(tmp.path()).unwrap();
+    assert_eq!(p.report.errors(), 0, "{:?}", p.report.issues);
+    let def = p.script.scenario("done-notify").unwrap().check("s1-c1").unwrap().clone();
+    assert_eq!(def.spikes, vec!["notify-permission".to_string()]);
+
+    // つながった人の確認がまだのあいだは、「判断」に出さず、人の確認のカードに添える。
+    let text = page_text(tmp.path());
+    assert!(text.contains("この 1 回で済むもの"), "{text}");
+    assert!(!text.contains("sakka consult --spike notify-permission"), "{text}");
+
+    // 落ちたと記録しても先行調査は変えない。
+    let path = tmp.path().join("daihon/state/spikes/notify-permission.json");
+    let before = std::fs::read_to_string(&path).unwrap();
+    p.record_check("done-notify", "s1-c1", CheckRecord::new(RecordState::Failed, By::Human).actor("owner").summary("出なかった"))
+        .unwrap();
+    assert_eq!(before, std::fs::read_to_string(&path).unwrap());
+
+    p.record_check("done-notify", "s1-c1", CheckRecord::new(RecordState::Passed, By::Human).actor("owner")).unwrap();
+    let st = Project::open(tmp.path()).unwrap().script.state.spikes["notify-permission"].clone();
+    assert_eq!((st.current.result, st.current.by), (SpikeVerdict::Go, By::Human));
+    let summary = st.current.evidence.summary.clone().unwrap();
+    assert!(summary.contains("done-notify") && summary.contains("s1-c1"), "{summary}");
+    assert_eq!(st.history.last().unwrap().result, SpikeVerdict::Conditional);
+}
+
+#[test]
+fn spike_linked_after_the_check_passed_offers_one_go_command_with_that_record() {
+    let (tmp, mut p) = temp_v2();
+    p.record_check("done-notify", "s1-c1", CheckRecord::new(RecordState::Passed, By::Human).actor("owner")).unwrap();
+    link_s1_c1_to_notify_permission(tmp.path(), false);
+    let p = Project::open(tmp.path()).unwrap();
+    assert_eq!(p.script.state.spikes["notify-permission"].current.result, SpikeVerdict::Conditional);
+    let text = page_text(tmp.path());
+    let reason = daihon_core::derive::linked_go_reason("done-notify", "s1-c1");
+    let cmd = daihon_core::derive::spike_go_command("notify-permission", &reason);
+    assert_eq!(text.matches(&cmd).count(), 1, "{text}");
+    assert!(!text.contains("sakka consult --spike notify-permission"));
+}
+
+#[test]
+fn spike_subline_errors_on_auto_checks_and_unknown_spikes_and_is_not_hashed() {
+    let (tmp, p) = temp_v2();
+    let hash = p.script.scenario("done-notify").unwrap().check("s1-c1").unwrap().def_hash.clone();
+    link_s1_c1_to_notify_permission(tmp.path(), false);
+    let md = tmp.path().join("daihon/scenarios/done-notify.md");
+    let text = std::fs::read_to_string(&md).unwrap();
+    let text = text
+        .replacen("`demo が終わりました` が 1 行増える\n  - covers: r1\n", "`demo が終わりました` が 1 行増える\n  - covers: r1\n  - spike: notify-permission\n", 1)
+        .replacen("読める大きさで出ている\n  - covers: r1\n", "読める大きさで出ている\n  - covers: r1\n  - spike: no-such-spike\n", 1);
+    std::fs::write(&md, text).unwrap();
+    let p = Project::open(tmp.path()).unwrap();
+    assert_eq!(p.script.scenario("done-notify").unwrap().check("s1-c1").unwrap().def_hash, hash);
+    let spike_errors: Vec<_> = p.report.issues.iter().filter(|i| i.code == "V2-CHECK-SPIKE").collect();
+    assert_eq!(spike_errors.len(), 2, "{spike_errors:?}");
+    assert!(spike_errors.iter().any(|i| i.message.contains("s1-c2") && i.message.contains("自動")));
+    assert!(spike_errors.iter().any(|i| i.message.contains("s2-c2") && i.message.contains("no-such-spike")));
 }

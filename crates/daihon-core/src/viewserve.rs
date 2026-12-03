@@ -188,10 +188,12 @@ pub enum RecordAction {
     Fail { scenario: String, check: String, foundation: bool, reason: String },
     /// 落ちた人の確認の作り直しを頼む（発見を 1 件置くだけ）。
     Redo { scenario: String, check: String },
+    /// 条件つき可の先行調査を可に上げる（`daihon check spike <id> --go --reason <根拠>` と同じ）。
+    SpikeGo { spike: String, reason: String },
 }
 
 impl RecordAction {
-    /// フォームの項目から読む（`do` が `approve`・`pass`・`fail`・`redo` のどれか）。
+    /// フォームの項目から読む（`do` が `approve`・`pass`・`fail`・`redo`・`spike-go` のどれか）。
     pub fn from_form(fields: &[(String, String)]) -> CoreResult<RecordAction> {
         let get = |k: &str| fields.iter().find(|(n, _)| n == k).map(|(_, v)| v.trim().to_string()).filter(|v| !v.is_empty());
         let need = |k: &str| get(k).ok_or_else(|| CoreError::Invalid(format!("`{k}` がありません")));
@@ -206,6 +208,10 @@ impl RecordAction {
                 reason: get("reason").ok_or_else(|| CoreError::Invalid("落ちた理由（reason）を 1 行書いてください".into()))?,
             }),
             Some("redo") => Ok(RecordAction::Redo { scenario: need("scenario")?, check: need("check")? }),
+            Some("spike-go") => Ok(RecordAction::SpikeGo {
+                spike: need("spike")?,
+                reason: get("reason").ok_or_else(|| CoreError::Invalid("可に上げる根拠（reason）を 1 行書いてください".into()))?,
+            }),
             Some(other) => Err(CoreError::Invalid(format!("知らない記録 `{other}` です"))),
             None => Err(CoreError::Invalid("何を記録するか（do）がありません".into())),
         }
@@ -295,6 +301,10 @@ pub fn apply_record(root: &Path, action: &RecordAction) -> CoreResult<String> {
             };
             project.add_finding(finding)?;
             Ok(format!("{scenario} の {check} の作り直しを頼みました（発見 {id}）"))
+        }
+        RecordAction::SpikeGo { spike, reason } => {
+            project.record_spike_go(spike, reason, Some(OWNER.into()))?;
+            Ok(format!("先行調査 `{spike}` を可に上げました（根拠: {reason}）"))
         }
     }
 }

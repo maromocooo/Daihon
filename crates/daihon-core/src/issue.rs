@@ -72,6 +72,7 @@ pub const RULES: &[Rule] = &[
     r("V2-CHECK-ARROW", E, "操作と期待の区切りが 1 つでない、どちらかが空"),
     r("V2-CHECK-MODE", E, "人が要る理由・foundation の付け方が不正"),
     r("V2-CHECK-COVERS", E, "covers が存在しない要件を指す、補助行が不正"),
+    r("V2-CHECK-SPIKE", E, "spike の補助行が manual 以外のチェックにある、存在しない先行調査を指す"),
     r("V2-CHECK-MANUAL-REASON", W, "理由のない [manual]"),
     r("V2-CHECK-TESTONLY", W, "テストがあることだけを確かめる文"),
     r("V2-REQ-UNCOVERED", W, "どのチェックにも覆われない要件"),

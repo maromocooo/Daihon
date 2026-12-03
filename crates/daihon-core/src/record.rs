@@ -177,12 +177,76 @@ impl Project {
             ce.history.drain(..overflow);
         }
         let human = record.by == By::Human;
+        // 土台の印のある人の確認を、人が製品で通したときは、土台確認も製品で済んだことにする
+        // （同じ操作を土台確認としてもう一度頼まない）。今の定義で通った土台確認があれば残す。
+        // 逆向き（土台確認だけ）ではチェックは通ったにならない。
+        if human && record.state == RecordState::Passed && def.foundation {
+            let confirmed = ce
+                .foundation
+                .as_ref()
+                .is_some_and(|f| f.state == RecordState::Passed && f.def_hash == def.def_hash);
+            if !confirmed {
+                ce.foundation = Some(foundation_from_check(&record));
+            }
+        }
+        let passed_by_human = human && record.state == RecordState::Passed;
+        let (actor, device) = (record.actor.clone(), record.evidence.device.clone());
         ce.result = Some(record);
+        let linked = def.spikes.clone();
         self.write_scenario_state(st)?;
         if human {
             self.note_human(&self.scenario_state_rel(scenario));
         }
+        // 補助行 `spike:` でつながった条件つき可の先行調査は、人がこのチェックを通したら、
+        // 同じ記録で人の記録の可に上げる（15.6）。落ちたと記録したときは変えない。
+        if passed_by_human {
+            for spike in linked {
+                if crate::derive::spike_status(&self.script, &spike) != crate::derive::SpikeStatus::Conditional {
+                    continue;
+                }
+                let box_dir = self.script.state.spikes.get(&spike).and_then(|s| s.current.r#box.clone());
+                self.record_spike(
+                    &spike,
+                    SpikeResultInput {
+                        result: SpikeVerdict::Go,
+                        by: By::Human,
+                        actor: actor.clone().or_else(|| Some("owner".into())),
+                        at: None,
+                        conditions: None,
+                        criteria: BTreeMap::new(),
+                        evidence: Evidence {
+                            summary: Some(crate::derive::linked_go_reason(scenario, check)),
+                            device: device.clone(),
+                            env: Some("real".into()),
+                            ..Default::default()
+                        },
+                        r#box: box_dir,
+                    },
+                )?;
+            }
+        }
         Ok(())
+    }
+
+    /// 条件つき可の先行調査を、人の根拠つきで可に上げる（`daihon check spike <id> --go --reason <根拠>` と同じ記録）。
+    /// ページの「可に上げる」のボタンが使う。根拠が空なら断る。
+    pub fn record_spike_go(&mut self, spike: &str, reason: &str, actor: Option<String>) -> CoreResult<()> {
+        if reason.trim().is_empty() {
+            return Err(invalid("可に上げる根拠（reason）を 1 行書いてください"));
+        }
+        self.record_spike(
+            spike,
+            SpikeResultInput {
+                result: SpikeVerdict::Go,
+                by: By::Human,
+                actor: actor.or_else(|| Some("owner".into())),
+                at: None,
+                conditions: None,
+                criteria: BTreeMap::new(),
+                evidence: Evidence { summary: Some(reason.trim().to_string()), env: Some("real".into()), ..Default::default() },
+                r#box: None,
+            },
+        )
     }
 
     /// 土台確認を記録する（`[foundation]` のチェックだけ。by は human）。
@@ -520,6 +584,24 @@ impl Project {
         let updated = set_front_matter(&updated, &[("last_checked_at", at.as_str()), ("last_checked_by", by.as_str())]);
         atomic_write(&path, &updated).map_err(|e| io(e, &path.display().to_string()))?;
         self.reload()
+    }
+}
+
+/// 人の確認を製品で通した記録から、土台確認の記録を作る（`evidence.target` は `product`）。
+fn foundation_from_check(record: &Record) -> Record {
+    Record {
+        state: RecordState::Passed,
+        by: By::Human,
+        actor: record.actor.clone().or_else(|| Some("owner".into())),
+        at: record.at.clone(),
+        def_hash: record.def_hash.clone(),
+        evidence: Evidence {
+            target: Some("product".into()),
+            device: record.evidence.device.clone(),
+            summary: Some("製品で人の確認を通したので、土台の確認も済んだ".into()),
+            ..Default::default()
+        },
+        extra: Map::new(),
     }
 }
 

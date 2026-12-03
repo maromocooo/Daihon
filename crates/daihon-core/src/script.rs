@@ -248,6 +248,13 @@ pub struct Check {
     /// 期待（区切りがなければ本文全体）。
     pub expect: String,
     pub covers: Vec<String>,
+    /// 補助行 `spike:`。このチェックを人が通せば残りの条件が満たされる、条件つき可の先行調査（15.6）。
+    /// 定義ハッシュには入らない。書けるのは `manual` のチェックだけ。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub spikes: Vec<String>,
+    /// 補助行 `spike:` の行番号（無ければ 0）。
+    #[serde(skip)]
+    pub spike_line: usize,
     pub line: usize,
     /// 定義ハッシュ（11.7）。
     pub def_hash: String,
