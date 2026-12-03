@@ -203,3 +203,46 @@ fn v1_rules() {
     assert!(codes.contains(&"V1-LENIENT"), "{codes:?}");
     assert!(codes.contains(&"V1-FORMAT"), "{codes:?}");
 }
+
+/// 補助行 `title:`・`steps:`・`ok:`（15.6）と、定義ハッシュ（11.7）・形式チェック（20 章）。
+#[test]
+fn check_title_steps_ok_sublines() {
+    let manual = "- [auto] c1: `a run` を実行する → `ok` と出る\n  - covers: r1\n- [manual:visual] c2: 画面を見る → 字が読める\n  - covers: r1\n";
+    let with = |extra: &str| -> Project {
+        let detail = DETAIL_A.replace("- [auto] c1: `a run` を実行する → `ok` と出る\n  - covers: r1\n", &format!("{manual}{extra}"));
+        let mut files = base();
+        files.insert("daihon/scenarios/a.md".into(), detail);
+        load(files)
+    };
+    let hash = |p: &Project, id: &str| p.script.scenario("a").unwrap().check(id).unwrap().def_hash.clone();
+    let codes = |p: &Project| p.report.issues.iter().map(|i| i.code).collect::<Vec<_>>();
+
+    // 見出しの無い人の確認は警告
+    let plain = with("");
+    assert_eq!(codes(&plain), vec!["V2-CHECK-TITLE"]);
+    assert!(plain.report.issues[0].message.contains("c2"));
+    // 見出しを足しても、どちらのハッシュも変わらない
+    let titled = with("  - title: 字が読める大きさで出る\n");
+    assert!(codes(&titled).is_empty(), "{:?}", titled.report.issues);
+    assert_eq!(hash(&titled, "c2"), hash(&plain, "c2"));
+    assert_eq!(titled.script.scenario("a").unwrap().check("c2").unwrap().title.as_deref(), Some("字が読める大きさで出る"));
+    // 人の確認の steps・ok はハッシュに入る（自動の確認のハッシュは変わらない）
+    let steps = with("  - title: 字が読める\n  - steps: 開く, 見る\n  - ok: 読める\n");
+    assert!(codes(&steps).is_empty(), "{:?}", steps.report.issues);
+    let c2 = steps.script.scenario("a").unwrap().check("c2").unwrap().clone();
+    assert_eq!(c2.steps, vec!["開く".to_string(), "見る".to_string()]);
+    assert_eq!(c2.ok.as_deref(), Some("読める"));
+    assert_ne!(hash(&steps, "c2"), hash(&plain, "c2"));
+    assert_eq!(hash(&steps, "c1"), hash(&plain, "c1"));
+    // steps が 4 手はエラー
+    assert!(codes(&with("  - title: t\n  - steps: a, b, c, d\n")).contains(&"V2-CHECK-STEPS"));
+    // 自動の確認に steps・ok を書くとエラー（見出しは書ける）
+    let auto = DETAIL_A.replace("  - covers: r1\n", "  - covers: r1\n  - title: 動く\n  - steps: 打つ\n  - ok: 出る\n");
+    let mut files = base();
+    files.insert("daihon/scenarios/a.md".into(), auto);
+    let p = load(files);
+    let errs: Vec<&daihon_core::Issue> = p.report.issues.iter().filter(|i| i.severity == Severity::Error).collect();
+    assert_eq!(errs.len(), 2, "{errs:?}");
+    assert!(errs.iter().all(|i| i.code == "V2-CHECK-STEPS" && i.message.contains("c1")));
+    assert!(errs[0].message.contains("steps") && errs[1].message.contains("ok"));
+}

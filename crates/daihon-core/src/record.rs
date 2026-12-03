@@ -115,6 +115,22 @@ impl Project {
         crate::human_log::note_human_write(&self.abs(rel));
     }
 
+    /// 人の記録を付けた時点で Kantoku（見張り・修正ループ）が同じリポジトリで動いていたら、手元に控える
+    /// （[`crate::statelock::note_agent_time`]。ページの「前回見たときからの変更」で印を付ける）。
+    fn note_agent_time(&self, kind: &str, scenario: Option<&str>, check: Option<&str>, persona: Option<&str>, at: &str) {
+        crate::statelock::note_agent_time(
+            &self.root,
+            crate::statelock::AgentTimeRecord {
+                kind: kind.to_string(),
+                scenario: scenario.map(str::to_string),
+                check: check.map(str::to_string),
+                persona: persona.map(str::to_string),
+                at: at.to_string(),
+                agent: String::new(),
+            },
+        );
+    }
+
     fn scenario_state_rel(&self, scenario: &str) -> String {
         format!("{}/scenarios/{scenario}.json", self.script.state_dir())
     }
@@ -191,11 +207,13 @@ impl Project {
         }
         let passed_by_human = human && record.state == RecordState::Passed;
         let (actor, device) = (record.actor.clone(), record.evidence.device.clone());
+        let recorded_at = record.at.clone().unwrap_or_default();
         ce.result = Some(record);
         let linked = def.spikes.clone();
         self.write_scenario_state(st)?;
         if human {
             self.note_human(&self.scenario_state_rel(scenario));
+            self.note_agent_time("check", Some(scenario), Some(check), None, &recorded_at);
         }
         // 補助行 `spike:` でつながった条件つき可の先行調査は、人がこのチェックを通したら、
         // 同じ記録で人の記録の可に上げる（15.6）。落ちたと記録したときは変えない。
@@ -278,10 +296,12 @@ impl Project {
         if state == RecordState::Failed && record.evidence.summary.is_none() {
             return Err(invalid("failed の土台確認には evidence.summary（理由）が必要です"));
         }
+        let recorded_at = record.at.clone().unwrap_or_default();
         let mut st = self.scenario_state(scenario);
         st.checks.entry(check.to_string()).or_default().foundation = Some(record);
         self.write_scenario_state(st)?;
         self.note_human(&self.scenario_state_rel(scenario));
+        self.note_agent_time("foundation", Some(scenario), Some(check), None, &recorded_at);
         Ok(())
     }
 
@@ -353,14 +373,16 @@ impl Project {
             return Err(invalid("承認した人（by）が空です"));
         }
         let mut approvals = self.script.state.approvals.clone();
+        let recorded_at = at.unwrap_or_else(now_rfc3339);
         approvals.personas.insert(
             persona.to_string(),
-            Approval { hash: p.hash.clone(), at: at.unwrap_or_else(now_rfc3339), by: by.to_string(), extra: Map::new() },
+            Approval { hash: p.hash.clone(), at: recorded_at.clone(), by: by.to_string(), extra: Map::new() },
         );
         let rel = format!("{}/approvals.json", self.script.state_dir());
         atomic_write(&self.abs(&rel), &to_json_string(&approvals)).map_err(|e| io(e, &rel))?;
         self.script.state.approvals = approvals;
         self.note_human(&rel);
+        self.note_agent_time("approve", None, None, Some(persona), &recorded_at);
         Ok(())
     }
 

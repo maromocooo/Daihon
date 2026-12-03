@@ -1,7 +1,10 @@
 //! `daihon view --serve` の受け口（HTTP の要求 1 つに答える）。Kantoku のアプリからも同じものを呼べる。
 //!
 //! - `GET /`・`HEAD /`: そのたびに台本を読み直してページを出す（見た時点を記録し、記録のボタンと合言葉を埋め込む）
-//! - `POST /record`: ページの記録のボタンの送信。合言葉が付いていて合うときだけ受け付け、無い・違うときは 403 で断って何も書かない
+//! - `POST /record`: ページの記録のボタンの送信（ページの中のスクリプトが裏で送る）。合言葉が付いていて合うときだけ受け付け、
+//!   無い・違うときは 403 で断って何も書かない。応答はページではなく短い JSON（`{"ok":true,"message":"…"}`・
+//!   `{"ok":false,"error":"…","message":"…"}`）で、`message` はページの右上の知らせに出す文。
+//!   状態のファイルを書く瞬間のロック（[`crate::statelock`]）が待っても取れないときは 503 で断り、何も書かない
 //! - そのほかの `POST`・`PUT` など: 405。`GET /record` も 405（GET では何も記録しない）
 //! - `Host` が手元（`localhost`・`127.0.0.1`・`[::1]`）でない要求は 403（DNS の付け替えでほかのサイトから読まれないように）
 //! - エージェントの目印（[`crate::human_log::AGENT_MARK_ENV`]）のある環境で出したサーバ（[`ServeOptions::agent_mark`]）は、
@@ -17,7 +20,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::common::now_rfc3339;
-use crate::page::{PageOptions, RECORD_PATH, build_page, escape_html};
+use crate::page::{PageOptions, RECORD_PATH, build_page};
 use crate::project::{CoreError, CoreResult, Project};
 use crate::record::CheckRecord;
 use crate::script::Mode;
@@ -45,11 +48,13 @@ pub struct ServeOptions {
     /// サーバを出した環境に付いていたエージェントの目印（[`crate::human_log::agent_mark`]）。
     /// あれば記録の送信を断る。`daihon view --serve` は起動した環境から読む。
     pub agent_mark: Option<String>,
+    /// 状態のファイルを書く瞬間のロックを待つ長さ（既定 [`crate::statelock::STATE_LOCK_WAIT`]）。
+    pub lock_wait: Duration,
 }
 
 impl ServeOptions {
     pub fn new(token: String) -> Self {
-        Self { since: None, visit_gap: DEFAULT_VISIT_GAP, token, agent_mark: None }
+        Self { since: None, visit_gap: DEFAULT_VISIT_GAP, token, agent_mark: None, lock_wait: crate::statelock::STATE_LOCK_WAIT }
     }
 }
 
@@ -195,7 +200,8 @@ pub enum RecordAction {
 impl RecordAction {
     /// フォームの項目から読む（`do` が `approve`・`pass`・`fail`・`redo`・`spike-go` のどれか）。
     pub fn from_form(fields: &[(String, String)]) -> CoreResult<RecordAction> {
-        let get = |k: &str| fields.iter().find(|(n, _)| n == k).map(|(_, v)| v.trim().to_string()).filter(|v| !v.is_empty());
+        // 同じ名前が複数あるときは、空でない最後の値を使う（ボタンの空の `reason` に、書いた理由が後から足されて届くことがある）
+        let get = |k: &str| fields.iter().rev().find(|(n, v)| n == k && !v.trim().is_empty()).map(|(_, v)| v.trim().to_string());
         let need = |k: &str| get(k).ok_or_else(|| CoreError::Invalid(format!("`{k}` がありません")));
         let foundation = matches!(get("foundation").as_deref(), Some("1" | "true" | "on"));
         match get("do").as_deref() {
@@ -243,9 +249,41 @@ fn next_finding_id(project: &Project, scenario: &str) -> String {
     }
 }
 
-/// 記録を書き込む。戻り値は人に見せる 1 行。
+/// 記録を書き込めなかった理由。
+#[derive(Debug)]
+pub enum RecordFailure {
+    /// 状態のファイルを書く瞬間のロック（[`crate::statelock`]）が待っても取れなかった。状態は変えていない。
+    Busy(String),
+    /// 記録として受け付けられない（台本に無いチェック、など）。状態は変えていない。
+    Rejected(CoreError),
+}
+
+impl std::fmt::Display for RecordFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RecordFailure::Busy(m) => f.write_str(m),
+            RecordFailure::Rejected(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+/// 記録を書き込む。戻り値は人に見せる 1 行。状態のファイルを書く瞬間のロックを取ってから台本と状態を読み直して書く
+/// （ほかが書いている最中なら [`crate::statelock::STATE_LOCK_WAIT`] まで待ち、取れなければ書かずに `CoreError::Io` で断る）。
 pub fn apply_record(root: &Path, action: &RecordAction) -> CoreResult<String> {
+    apply_record_waiting(root, action, crate::statelock::STATE_LOCK_WAIT).map_err(|e| match e {
+        RecordFailure::Busy(m) => CoreError::Io(m),
+        RecordFailure::Rejected(e) => e,
+    })
+}
+
+/// [`apply_record`] の、ロックを待つ長さを決められる版。
+pub fn apply_record_waiting(root: &Path, action: &RecordAction, wait: Duration) -> Result<String, RecordFailure> {
     let _guard = RECORD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _state = crate::statelock::lock_state(root, wait).map_err(RecordFailure::Busy)?;
+    write_record(root, action).map_err(RecordFailure::Rejected)
+}
+
+fn write_record(root: &Path, action: &RecordAction) -> CoreResult<String> {
     let mut project = Project::open(root)?;
     match action {
         RecordAction::Approve { persona } => {
@@ -321,11 +359,14 @@ fn local_host(req: &ViewRequest) -> bool {
     matches!(name.as_str(), "localhost" | "127.0.0.1" | "::1")
 }
 
-fn done_page(msg: &str) -> String {
-    format!(
-        "<!doctype html>\n<html lang=\"ja\">\n<head>\n<meta charset=\"utf-8\">\n<meta http-equiv=\"refresh\" content=\"1;url=/\">\n<title>記録しました</title>\n</head>\n<body style=\"font:15px/1.7 -apple-system,sans-serif;padding:24px\">\n<p>{}</p>\n<p><a href=\"/\">ページに戻る</a></p>\n</body>\n</html>\n",
-        escape_html(msg)
-    )
+/// 記録の口の短い応答（ページの中のスクリプトが知らせに出す。`message` が知らせの文）。
+fn record_reply(status: u16, reason: &'static str, ok: bool, message: &str) -> ViewResponse {
+    let body = if ok {
+        serde_json::json!({ "ok": true, "message": message })
+    } else {
+        serde_json::json!({ "ok": false, "error": message, "message": message })
+    };
+    ViewResponse::json(status, reason, &body)
 }
 
 /// 要求 1 つに答える。
@@ -351,23 +392,29 @@ pub fn handle_request(root: &Path, opts: &ServeOptions, req: &ViewRequest) -> Vi
         ("POST", p) if p == RECORD_PATH => {
             if let Some(mark) = &opts.agent_mark {
                 let msg = crate::human_log::agent_refusal("ページからの送信", mark);
-                return ViewResponse::json(403, "Forbidden", &serde_json::json!({ "ok": false, "error": msg }));
+                return record_reply(403, "Forbidden", false, &msg);
             }
             if req.body.len() > MAX_BODY {
-                return ViewResponse::text(413, "Payload Too Large", "送られた中身が大きすぎます\n");
+                return record_reply(413, "Payload Too Large", false, "送られた中身が大きすぎるので、記録しませんでした");
             }
             let fields = parse_form(&req.body);
             let given = fields.iter().find(|(k, _)| k == "token").map(|(_, v)| v.as_str());
             if !verify_page_token(&opts.token, given) {
-                return ViewResponse::text(403, "Forbidden", "合言葉が無いか違うので、記録しませんでした（ページを開き直してから押してください）\n");
+                return record_reply(
+                    403,
+                    "Forbidden",
+                    false,
+                    "合言葉が無いか違うので、記録しませんでした（ページを開き直してから押してください）",
+                );
             }
             let action = match RecordAction::from_form(&fields) {
                 Ok(a) => a,
-                Err(e) => return ViewResponse::text(400, "Bad Request", format!("記録できません: {e}\n")),
+                Err(e) => return record_reply(400, "Bad Request", false, &format!("記録できません: {e}")),
             };
-            match apply_record(root, &action) {
-                Ok(msg) => ViewResponse::html(200, "OK", done_page(&msg)),
-                Err(e) => ViewResponse::text(400, "Bad Request", format!("記録できません: {e}\n")),
+            match apply_record_waiting(root, &action, opts.lock_wait) {
+                Ok(msg) => record_reply(200, "OK", true, &msg),
+                Err(RecordFailure::Busy(m)) => record_reply(503, "Service Unavailable", false, &m),
+                Err(RecordFailure::Rejected(e)) => record_reply(400, "Bad Request", false, &format!("記録できません: {e}")),
             }
         }
         ("GET" | "HEAD", p) if p == RECORD_PATH => {
@@ -411,6 +458,33 @@ mod tests {
         assert_eq!(f[2], ("x".into(), "%zz".into()));
         assert_eq!(f[3], ("y".into(), String::new()));
         assert!(RecordAction::from_form(&f).is_err());
+    }
+
+    #[test]
+    fn later_non_empty_value_wins() {
+        let f = parse_form("do=fail&scenario=s&check=c&reason=&reason=%E9%95%B7%E3%81%84".as_bytes());
+        assert_eq!(
+            RecordAction::from_form(&f).unwrap(),
+            RecordAction::Fail { scenario: "s".into(), check: "c".into(), foundation: false, reason: "長い".into() }
+        );
+    }
+
+    #[test]
+    fn wrong_token_is_refused_with_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let opts = ServeOptions::new("t0k3n".into());
+        let req = ViewRequest {
+            method: "POST".into(),
+            target: RECORD_PATH.into(),
+            headers: vec![("Host".into(), "127.0.0.1:18786".into())],
+            body: b"token=nope&do=pass&scenario=done-notify&check=s2-c2".to_vec(),
+        };
+        let res = handle_request(dir.path(), &opts, &req);
+        assert_eq!(res.status, 403);
+        assert!(res.content_type.starts_with("application/json"));
+        let v: serde_json::Value = serde_json::from_slice(&res.body).unwrap();
+        assert!(v["message"].as_str().unwrap().contains("開き直"));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "何も書かない");
     }
 
     #[test]

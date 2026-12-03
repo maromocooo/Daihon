@@ -73,6 +73,14 @@ v1 の台本（`scenarios/*.md`）は移さなくてもそのまま使えます�
 | `daihon tui` | 台本と進み具合を見て、`[manual]` のチェックを記録する（v1・v2） |
 | `daihon init-integration <agy\|codex\|claude> [--no-rules]` | 作業エージェント向けのスキルと常時ルールを入れる（ライフサイクルのフックは入れない） |
 
+## 状態のファイルを書く瞬間のロック
+
+`daihon check`・`daihon approve persona`・`daihon view --serve` のページのボタンは、状態のファイルを書く瞬間だけ、リポジトリのルートの `.daihon/state.lock` に OS のファイルロック（`flock` の排他ロック、`LOCK_EX`）を取ります。ほかが持っていれば少し待ってから書き、5 秒待っても取れないときは状態を変えずに断ります（ページのボタンには 503 と理由の JSON が返ります）。Kantoku の見張りのロックとは別なので、見張りが動いていても記録は断りません。
+
+ほかの道具から同じロックをつかむときは、同じファイルに `flock` の排他ロックを取ります（例: `perl -MFcntl=:flock -e 'open my $f, ">>", ".daihon/state.lock" or die; flock($f, LOCK_EX) or die; sleep 2'`）。
+
+人の記録（人の確認・ペルソナの承認）を付けた時点で、同じリポジトリで Kantoku の見張りか修正ループが動いていたら、git の管理フォルダの `daihon/agent-time-records.jsonl` に控え、`daihon view` の「前回見たときからの変更」でその記録に印を付けます（見張りは `.kantoku/watch/watch.lock`、修正ループは `.kantoku/fix/running.lock` をつかんでいるかで見分けます）。
+
 ## 移ったコマンド
 
 以前の Daihon は、登録・見張り・修正ループ・通知もしていました。これらは Sakka と Kantoku に移りました。古い名前は今も受け付け、代わりのコマンドを案内します。

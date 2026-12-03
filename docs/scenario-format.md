@@ -340,7 +340,7 @@ Yakusha に手順を見せないのは、手順を知らないと辿り着けな
 
 | 対象 | 正準文字列 |
 | :--- | :--- |
-| チェックの定義 | `daihon-check/2` ／ `mode: <auto または manual>` ／ `human: <manual の理由を辞書順に , でつないだもの。なければ空>` ／ `foundation: <true または false>` ／ `operation: <norm_inline(操作)>` ／ `expect: <norm_inline(期待)>` の 6 行 |
+| チェックの定義 | `daihon-check/2` ／ `mode: <auto または manual>` ／ `human: <manual の理由を辞書順に , でつないだもの。なければ空>` ／ `foundation: <true または false>` ／ `operation: <norm_inline(操作)>` ／ `expect: <norm_inline(期待)>` の 6 行。`steps:`・`ok:` を書いた人の確認のときだけ、その後ろに `steps: <norm_inline(すること) を書かれた順に、前後に半角空白を 1 つずつ置いた半角の縦線でつないだもの>`（`steps:` を書いたときだけ）と `ok: <norm_inline(こうなれば OK)>`（`ok:` を書いたときだけ）の行を足す |
 | 先行調査の定義 | `daihon-spike/2` ／ `question: <norm_inline(問い)>` ／ 合格条件ごとに書かれた順で `criterion <id>: <norm_inline(条件)>` |
 | ペルソナ | `norm_block(ファイル全体)`（front matter を含む） |
 | シナリオの目的（通し稽古用） | `daihon-purpose/2` ／ `summary: <norm_inline(一覧の行の説明)>` ／ `personas: <ペルソナ id を書かれた順に , でつないだもの>` ／ `overview: <norm_inline(## 概要 の本文)。詳細ファイルがなければ空>` |
@@ -356,7 +356,14 @@ operation: `sample-cli list` を実行する
 expect: 出力に `demo` がある
 ```
 
-チェックの id・`covers:`・`spike:`・ステップの題名・並び順はハッシュに入れません。これらを変えても状態は古くなりません。
+チェックの id・`covers:`・`spike:`・`title:`・ステップの題名・並び順はハッシュに入れません。これらを変えても状態は古くなりません。
+
+人の確認の `steps:`・`ok:`（15.6）は、書いた人の確認のときだけ正準文字列に行が足されます。`steps:`・`ok:` を書いていないチェック（自動の確認はいつも）の正準文字列は上の 6 行のままなので、書いていないチェックのハッシュは変わらない（今までと同じ）。たとえば `steps: 失敗するコマンドを見張る, 通知センターを開く` と `ok: 題名と本文に、失敗と終了コードが読める大きさで出ている` を書いた人の確認では、6 行の後ろに次の 2 行が付きます。
+
+```text
+steps: 失敗するコマンドを見張る | 通知センターを開く
+ok: 題名と本文に、失敗と終了コードが読める大きさで出ている
+```
 
 ## 12. `spec.md`（プロジェクトの仕様）
 
@@ -612,6 +619,9 @@ id: session-start
 - [<mode>] [foundation] <check-id>: <操作> → <期待>
   - covers: <req-id>, <req-id>
   - spike: <spike-id>
+  - title: <短い見出し>
+  - steps: <すること>, <すること>, <すること>
+  - ok: <こうなれば OK>
 ```
 
 正規表現（`[foundation]` は任意）:
@@ -670,7 +680,24 @@ id: session-start
 
   - 悪い例: `- [auto] s1-c1: 俯瞰エージェントへメッセージを送受信できることが自動テストで確認できる`
   - よい例: `- [auto] s1-c1: チャット欄に「こんにちは」と入れて送る → 10 秒以内に俯瞰エージェントの返事が画面に出る`
-- **チェックの補助行**: `  - covers: <req-id>, …` と `  - spike: <spike-id>, …` だけ。`covers:` の指す要件はそのシナリオの `## 要件` にあること（`V2-CHECK-COVERS`）。`reason:` は v2 では書かない（`V2-DETAIL-STEP`。理由は状態に記録する）。ほかのキーは形式エラー。
+- **チェックの補助行**: `  - covers: <req-id>, …`・`  - spike: <spike-id>, …`・`  - title: <短い見出し>`・`  - steps: <すること>, …`・`  - ok: <こうなれば OK>` だけ。`covers:` の指す要件はそのシナリオの `## 要件` にあること（`V2-CHECK-COVERS`）。`reason:` は v2 では書かない（`V2-DETAIL-STEP`。理由は状態に記録する）。ほかのキーは形式エラー。
+- **`title:`・`steps:`・`ok:`（人が読むための見出し・すること・こうなれば OK）**: ページ（`daihon view`）のカードと詳細に出す、人が読む形の言い換え。本文（操作 → 期待）はそのまま残し、コマンドや ID の全文はページでは「くわしく」「手順を見る」を開いたときだけ出す。
+
+```text
+- [manual:visual] s2-c2: 実機で `sample-cli watch demo -- false` を実行し、通知センターを開く → 題名に `demo`、本文に「失敗」と終了コードが、読める大きさで出ている
+  - covers: r1
+  - title: 失敗の通知が読める大きさで出る
+  - steps: 失敗するコマンドを見張る, 通知センターを開く
+  - ok: 題名と本文に、失敗と終了コードが読める大きさで出ている
+- [auto] s2-c1: `SAMPLE_CLI_NOTIFY=file` をつけて `sample-cli watch demo -- false` を実行する → 通知の記録ファイルに `demo が失敗しました（終了コード 1）` が 1 行増える
+  - covers: r1
+  - title: 失敗も通知の記録に残る
+```
+
+  - `title:` は短い見出し（何を確かめるか、1 行）。どのチェックにも書ける。値が空なら形式エラー（`V2-CHECK-STEPS`）。見出しは見た目だけなので定義のハッシュ（11.7）に入らない。足したり直したりしても、記録した結果は古くならない（検証待ちに戻らない）。
+  - 見出しの無い人の確認（`manual`）は警告（`V2-CHECK-TITLE`）。ページでは、見出しの無いチェックは `covers:` の最初の要件の文を見出しに使う（`covers:` も無ければ期待の文）。
+  - `steps:` はすること（`,` 区切りで 3 手まで）、`ok:` はこうなれば OK（1 行）。どちらも人の確認（`manual`）にだけ書ける。自動の確認（`[auto]`）に書いたら形式エラー（`V2-CHECK-STEPS`）。自動の確認に書けるのは見出し `title:` だけ。`steps:` が 4 手以上、値が空・空の要素があるときも形式エラー（`V2-CHECK-STEPS`）。
+  - 人の確認の `steps:`・`ok:` は、オーナーが読んで従う中身なので定義のハッシュ（11.7）に入る。書き換えたり足したりすると、記録した結果は古くなり、検証待ちに戻る。書いていないチェックのハッシュは今までと変わらない。
 - **`spike:`（人の確認で済む、先行調査の残りの条件）**: そのチェックを人が通せば満たされる、条件つき可の先行調査を書く。先行調査の条件を受け入れて続行するときに、Sakka が条件を確かめる人の確認へ書く。
 
 ```text
@@ -1157,6 +1184,8 @@ Kantoku の「検証待ち」は、`stale` のチェックと、`result.state` �
 | `V2-CHECK-MODE` | エラー | 未知・重複した理由、`[auto:…]`、`[auto]` に `[foundation]` |
 | `V2-CHECK-COVERS` | エラー | `covers:` が存在しない要件を指す、補助行のキーが未知 |
 | `V2-CHECK-SPIKE` | エラー | `spike:` が `manual` 以外のチェックにある、存在しない先行調査を指す、値が空 |
+| `V2-CHECK-STEPS` | エラー | 自動の確認（`[auto]`）に `steps:`・`ok:` を書いた、`steps:` が 3 手を超える、`title:`・`steps:`・`ok:` の値が空 |
+| `V2-CHECK-TITLE` | 警告 | 見出し（`title:`）の無い人の確認（`manual`） |
 | `V2-CHECK-MANUAL-REASON` | 警告 | 理由のない `[manual]` |
 | `V2-CHECK-TESTONLY` | 警告 | テストがあることだけを確かめる文 |
 | `V2-REQ-UNCOVERED` | 警告 | どのチェックにも覆われない要件 |

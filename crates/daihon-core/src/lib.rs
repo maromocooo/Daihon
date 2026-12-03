@@ -32,6 +32,7 @@ pub mod scaffold;
 pub mod script;
 pub mod source;
 pub mod state;
+pub mod statelock;
 pub mod v2;
 pub(crate) mod validate;
 pub mod view;

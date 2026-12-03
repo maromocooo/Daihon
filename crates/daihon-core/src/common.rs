@@ -71,18 +71,42 @@ pub fn sha256_tagged(canonical: &str) -> String {
 
 /// チェックの定義ハッシュ（11.7）。
 pub fn check_def_hash(mode: Mode, reasons: &[String], foundation: bool, operation: &str, expect: &str) -> String {
+    check_def_hash_with(mode, reasons, foundation, operation, expect, &[], None)
+}
+
+/// チェックの定義ハッシュ（11.7）。人の確認に補助行 `steps:`・`ok:` があるときだけ、正準文字列に
+/// `steps: <すること（` | ` でつなぐ）>` と `ok: <こうなれば OK>` の行を足す（書いた補助行の分だけ）。
+/// 書いていないチェックと自動の確認の正準文字列は今までと同じなので、ハッシュは変わらない。
+/// 補助行 `title:` は見た目だけなので入れない。
+pub fn check_def_hash_with(
+    mode: Mode,
+    reasons: &[String],
+    foundation: bool,
+    operation: &str,
+    expect: &str,
+    steps: &[String],
+    ok: Option<&str>,
+) -> String {
     let mut sorted: Vec<&str> = reasons.iter().map(String::as_str).collect();
     sorted.sort_unstable();
-    let canonical = [
+    let mut lines = vec![
         "daihon-check/2".to_string(),
         format!("mode: {}", mode.as_str()),
         format!("human: {}", sorted.join(",")),
         format!("foundation: {foundation}"),
         format!("operation: {}", norm_inline(operation)),
         format!("expect: {}", norm_inline(expect)),
-    ]
-    .join("\n");
-    sha256_tagged(&canonical)
+    ];
+    if mode == Mode::Manual {
+        if !steps.is_empty() {
+            let joined: Vec<String> = steps.iter().map(|s| norm_inline(s)).collect();
+            lines.push(format!("steps: {}", joined.join(" | ")));
+        }
+        if let Some(ok) = ok {
+            lines.push(format!("ok: {}", norm_inline(ok)));
+        }
+    }
+    sha256_tagged(&lines.join("\n"))
 }
 
 /// 先行調査の定義ハッシュ（11.7）。
