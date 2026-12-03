@@ -14,6 +14,7 @@
 //!
 //! `model` は v1（1 ファイル 1 シナリオ）の厳密な読み書きと形式チェック（従来の `daihon::model`）。
 
+pub mod choice;
 pub mod common;
 pub mod config;
 pub mod derive;

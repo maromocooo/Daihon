@@ -4,21 +4,28 @@
 //! - `POST /record`: ページの記録のボタンの送信（ページの中のスクリプトが裏で送る）。合言葉が付いていて合うときだけ受け付け、
 //!   無い・違うときは 403 で断って何も書かない。応答はページではなく短い JSON（`{"ok":true,"message":"…"}`・
 //!   `{"ok":false,"error":"…","message":"…"}`）で、`message` はページの右上の知らせに出す文。
-//!   状態のファイルを書く瞬間のロック（[`crate::statelock`]）が待っても取れないときは 503 で断り、何も書かない
+//!   状態のファイルを書く瞬間のロック（[`crate::statelock`]）が待っても取れないときは 503 で断り、何も書かない。
+//!   記録が状態を変えたときは、応答に取り消しの印（`"undo":"…"`）が入る。`do=undo&undo=<印>` を（合言葉つきで）送ると、
+//!   その押下で変わった `state/` の下のファイルを押す前の中身に戻す（チェック・承認・土台の確認・先行調査の結果をまとめて。
+//!   ボタンが置いた発見は、まだ仕分けられていなければ消す。18.5 の例外）。印はサーバのプロセスの中だけに控える
 //! - そのほかの `POST`・`PUT` など: 405。`GET /record` も 405（GET では何も記録しない）
 //! - `Host` が手元（`localhost`・`127.0.0.1`・`[::1]`）でない要求は 403（DNS の付け替えでほかのサイトから読まれないように）
 //! - エージェントの目印（[`crate::human_log::AGENT_MARK_ENV`]）のある環境で出したサーバ（[`ServeOptions::agent_mark`]）は、
 //!   `POST /record` を 403 と理由の JSON（`{"ok":false,"error":"…"}`）で断り、何も書かない（開発役からは人の記録ができない）
 //!
+//! 判断のカードの選択肢（`do=choose`）は、選んだことを表す発見（`from: human`）を 1 件置くだけ（[`crate::choice`]）。
+//!
 //! 記録できるのは状態だけ（承認・チェックの記録・発見）。台本の中身（仕様・ペルソナ・一覧・詳細・先行調査・仕分け）を書き換える口は無い。
 //! 書き込みは [`Project::approve_persona`]・[`Project::record_check`]・[`Project::record_foundation`]・[`Project::add_finding`] だけを使い、
 //! `daihon approve persona`・`daihon check` と同じ記録（人の確認は `by: human`、承認は `by: owner`）になる。
 
+use std::collections::BTreeMap;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use crate::choice::{ChoiceTarget, Pick};
 use crate::common::now_rfc3339;
 use crate::page::{PageOptions, RECORD_PATH, build_page};
 use crate::project::{CoreError, CoreResult, Project};
@@ -195,10 +202,14 @@ pub enum RecordAction {
     Redo { scenario: String, check: String },
     /// 条件つき可の先行調査を可に上げる（`daihon check spike <id> --go --reason <根拠>` と同じ）。
     SpikeGo { spike: String, reason: String },
+    /// 判断のカードの選択肢を選ぶ（選んだことを表す発見 `from: human` を 1 件置くだけ。[`crate::choice`]）。
+    Choose { target: ChoiceTarget, pick: Pick, choice: Option<String> },
+    /// 記録の口の応答で返した取り消しの印 `undo` の押下で付いた記録を、押す前の形に戻す。
+    Undo { undo: String },
 }
 
 impl RecordAction {
-    /// フォームの項目から読む（`do` が `approve`・`pass`・`fail`・`redo`・`spike-go` のどれか）。
+    /// フォームの項目から読む（`do` が `approve`・`pass`・`fail`・`redo`・`spike-go`・`choose`・`undo` のどれか）。
     pub fn from_form(fields: &[(String, String)]) -> CoreResult<RecordAction> {
         // 同じ名前が複数あるときは、空でない最後の値を使う（ボタンの空の `reason` に、書いた理由が後から足されて届くことがある）
         let get = |k: &str| fields.iter().rev().find(|(n, v)| n == k && !v.trim().is_empty()).map(|(_, v)| v.trim().to_string());
@@ -218,6 +229,20 @@ impl RecordAction {
                 spike: need("spike")?,
                 reason: get("reason").ok_or_else(|| CoreError::Invalid("可に上げる根拠（reason）を 1 行書いてください".into()))?,
             }),
+            Some("choose") => {
+                let target = match (get("spike"), get("finding")) {
+                    (Some(s), None) => ChoiceTarget::Spike(s),
+                    (None, Some(f)) => ChoiceTarget::Finding(f),
+                    _ => return Err(CoreError::Invalid("どの判断か（spike か finding のどちらか 1 つ）がありません".into())),
+                };
+                let pick = Pick::parse(&need("pick")?).ok_or_else(|| CoreError::Invalid("選択肢の種類（pick）が分かりません".into()))?;
+                let choice = get("choice");
+                if pick == Pick::Option && choice.is_none() {
+                    return Err(CoreError::Invalid("選んだ選択肢の文（choice）がありません".into()));
+                }
+                Ok(RecordAction::Choose { target, pick, choice })
+            }
+            Some("undo") => Ok(RecordAction::Undo { undo: need("undo")? }),
             Some(other) => Err(CoreError::Invalid(format!("知らない記録 `{other}` です"))),
             None => Err(CoreError::Invalid("何を記録するか（do）がありません".into())),
         }
@@ -278,13 +303,144 @@ pub fn apply_record(root: &Path, action: &RecordAction) -> CoreResult<String> {
 
 /// [`apply_record`] の、ロックを待つ長さを決められる版。
 pub fn apply_record_waiting(root: &Path, action: &RecordAction, wait: Duration) -> Result<String, RecordFailure> {
-    let _guard = RECORD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _state = crate::statelock::lock_state(root, wait).map_err(RecordFailure::Busy)?;
-    write_record(root, action).map_err(RecordFailure::Rejected)
+    apply_record_undoable(root, action, wait).map(|d| d.message)
 }
 
-fn write_record(root: &Path, action: &RecordAction) -> CoreResult<String> {
-    let mut project = Project::open(root)?;
+/// 記録を書き込んだ結果。
+#[derive(Debug, Clone)]
+pub struct RecordDone {
+    /// 人に見せる 1 行（右上の知らせの文）。
+    pub message: String,
+    /// この押下で付いた記録を取り消すときの印（[`RecordAction::Undo`]）。取り消しそのものと、何も変わらなかったときは `None`。
+    pub undo: Option<String>,
+}
+
+/// [`apply_record_waiting`] の、取り消しの印も返す版。書く前と後の `state/` の下のファイルを比べ、変わったファイルの
+/// 前の中身をこのプロセスの中に控えて、印で引けるようにする（取り消しは 1 回だけ。[`MAX_UNDO`] 件を超えたら古いものから忘れる）。
+pub fn apply_record_undoable(root: &Path, action: &RecordAction, wait: Duration) -> Result<RecordDone, RecordFailure> {
+    let _guard = RECORD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _state = crate::statelock::lock_state(root, wait).map_err(RecordFailure::Busy)?;
+    let project = Project::open(root).map_err(RecordFailure::Rejected)?;
+    if let RecordAction::Undo { undo } = action {
+        let message = undo_record(&project, undo).map_err(RecordFailure::Rejected)?;
+        return Ok(RecordDone { message, undo: None });
+    }
+    let state_dir = project.abs(&project.script.state_dir());
+    let before = snapshot(&state_dir);
+    let message = write_record(project, action).map_err(RecordFailure::Rejected)?;
+    let after = snapshot(&state_dir);
+    let mut changes = Vec::new();
+    for (path, old) in &before {
+        match after.get(path) {
+            Some(new) if new == old => {}
+            new => changes.push(FileChange { path: path.clone(), before: Some(old.clone()), after: new.cloned() }),
+        }
+    }
+    for (path, new) in &after {
+        if !before.contains_key(path) {
+            changes.push(FileChange { path: path.clone(), before: None, after: Some(new.clone()) });
+        }
+    }
+    if changes.is_empty() {
+        return Ok(RecordDone { message, undo: None });
+    }
+    let id = new_page_token();
+    let mut list = UNDO.lock().unwrap_or_else(|e| e.into_inner());
+    list.push(UndoEntry { id: id.clone(), root: root.to_path_buf(), message: message.clone(), changes });
+    let over = list.len().saturating_sub(MAX_UNDO);
+    list.drain(..over);
+    Ok(RecordDone { message, undo: Some(id) })
+}
+
+/// 取り消しの印を控えておく件数の上限。
+pub const MAX_UNDO: usize = 64;
+
+/// 1 回の押下で変わったファイル 1 つ（`None` は「無かった」・「無くなった」）。
+#[derive(Debug, Clone)]
+struct FileChange {
+    path: PathBuf,
+    before: Option<Vec<u8>>,
+    after: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Clone)]
+struct UndoEntry {
+    id: String,
+    root: PathBuf,
+    message: String,
+    changes: Vec<FileChange>,
+}
+
+/// 取り消しの印と、その押下で変わったファイルの前と後の中身（このプロセスの中だけ。台本にもファイルにも残さない）。
+static UNDO: Mutex<Vec<UndoEntry>> = Mutex::new(Vec::new());
+
+/// `dir` の下のファイルの中身（無ければ空）。
+fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            match e.file_type() {
+                Ok(t) if t.is_dir() => stack.push(p),
+                Ok(t) if t.is_file() => {
+                    if let Ok(b) = std::fs::read(&p) {
+                        out.insert(p, b);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// 印 `id` の押下で変わったファイルを、押す前の中身に戻す。そのあとにほかで変わったファイルがある、
+/// またはボタンが置いた発見がもう仕分けられているときは、何も戻さずに断る。
+fn undo_record(project: &Project, id: &str) -> CoreResult<String> {
+    let mut list = UNDO.lock().unwrap_or_else(|e| e.into_inner());
+    let root = project.abs("");
+    let pos = list
+        .iter()
+        .position(|e| e.id.len() == id.len() && verify_page_token(&e.id, Some(id)) && same_dir(&e.root, &root))
+        .ok_or_else(|| CoreError::Invalid("取り消しの印が分かりません（もう取り消したか、サーバを出し直したあとです）".into()))?;
+    let entry = &list[pos];
+    let findings_dir = project.abs(&format!("{}/findings", project.script.state_dir()));
+    for c in &entry.changes {
+        let now = std::fs::read(&c.path).ok();
+        if now != c.after {
+            return Err(CoreError::Invalid(format!(
+                "押したあとに `{}` がほかで変わったので、取り消しませんでした（ページを開き直して確かめてください）",
+                c.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+            )));
+        }
+        if c.before.is_none() && c.path.parent() == Some(findings_dir.as_path()) {
+            let fid = c.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            if project.script.triage.iter().any(|t| t.finding == fid) {
+                return Err(CoreError::Invalid(format!("発見 `{fid}` はもう仕分けられているので、取り消しませんでした")));
+            }
+        }
+    }
+    for c in &entry.changes {
+        match &c.before {
+            Some(b) => crate::common::atomic_write_bytes(&c.path, b).map_err(|e| CoreError::Io(format!("{}: {e}", c.path.display())))?,
+            None => std::fs::remove_file(&c.path).map_err(|e| CoreError::Io(format!("{}: {e}", c.path.display())))?,
+        }
+    }
+    let msg = format!("取り消しました（{}）", entry.message);
+    list.remove(pos);
+    Ok(msg)
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
+    }
+}
+
+fn write_record(mut project: Project, action: &RecordAction) -> CoreResult<String> {
     match action {
         RecordAction::Approve { persona } => {
             project.approve_persona(persona, OWNER, None)?;
@@ -344,6 +500,26 @@ fn write_record(root: &Path, action: &RecordAction) -> CoreResult<String> {
             project.record_spike_go(spike, reason, Some(OWNER.into()))?;
             Ok(format!("先行調査 `{spike}` を可に上げました（根拠: {reason}）"))
         }
+        RecordAction::Choose { target, pick, choice } => {
+            let mut finding = crate::choice::choice_finding(&project.script, target, *pick, choice.as_deref()).map_err(CoreError::Invalid)?;
+            let base = match target {
+                ChoiceTarget::Spike(id) => id.clone(),
+                ChoiceTarget::Finding(fid) => {
+                    finding.scenario.clone().or_else(|| finding.spike.clone()).unwrap_or_else(|| fid.trim_start_matches("f-").to_string())
+                }
+            };
+            let id = next_finding_id(&project, &base);
+            finding.id = id.clone();
+            finding.at = now_rfc3339();
+            let label = finding.extra.get("choice").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+            project.add_finding(finding)?;
+            let what = match target {
+                ChoiceTarget::Spike(s) => format!("先行調査 {s}"),
+                ChoiceTarget::Finding(f) => format!("詰まりの知らせ {f}"),
+            };
+            Ok(format!("{what} で「{label}」を選びました（発見 {id}。次の Sakka の回で台本に書きます）"))
+        }
+        RecordAction::Undo { .. } => Err(CoreError::Invalid("取り消しはここでは扱いません".into())),
     }
 }
 
@@ -411,8 +587,11 @@ pub fn handle_request(root: &Path, opts: &ServeOptions, req: &ViewRequest) -> Vi
                 Ok(a) => a,
                 Err(e) => return record_reply(400, "Bad Request", false, &format!("記録できません: {e}")),
             };
-            match apply_record_waiting(root, &action, opts.lock_wait) {
-                Ok(msg) => record_reply(200, "OK", true, &msg),
+            match apply_record_undoable(root, &action, opts.lock_wait) {
+                Ok(RecordDone { message, undo: Some(undo) }) => {
+                    ViewResponse::json(200, "OK", &serde_json::json!({ "ok": true, "message": message, "undo": undo }))
+                }
+                Ok(RecordDone { message, undo: None }) => record_reply(200, "OK", true, &message),
                 Err(RecordFailure::Busy(m)) => record_reply(503, "Service Unavailable", false, &m),
                 Err(RecordFailure::Rejected(e)) => record_reply(400, "Bad Request", false, &format!("記録できません: {e}")),
             }
@@ -517,5 +696,258 @@ mod tests {
         assert_eq!(v["ok"], serde_json::json!(false));
         assert!(v["error"].as_str().unwrap().contains("開発役"));
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "何も書かない");
+    }
+
+    // --- 判断の選択肢と取り消し（見本 v2 の写しで） ---
+
+    fn copy_dir(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap() {
+            let e = e.unwrap();
+            let dest = to.join(e.file_name());
+            if e.path().is_dir() {
+                copy_dir(&e.path(), &dest);
+            } else {
+                std::fs::copy(e.path(), &dest).unwrap();
+            }
+        }
+    }
+
+    const STUCK: &str = "f-20261202-session-handoff-9";
+
+    /// 見本 v2 の写しに、見本の発見を写して詰まりの知らせにしたものを置く（view-choices-undo の s1-c1 と同じ準備）。
+    fn sample() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/v2"), dir.path());
+        let fdir = dir.path().join("daihon/state/findings");
+        let mut v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(fdir.join("f-20261202-session-handoff-1.json")).unwrap()).unwrap();
+        v["id"] = serde_json::json!(STUCK);
+        v["kind"] = serde_json::json!("stuck");
+        std::fs::write(fdir.join(format!("{STUCK}.json")), crate::state::to_json_string(&v)).unwrap();
+        dir
+    }
+
+    fn post(root: &Path, opts: &ServeOptions, fields: &[(&str, &str)]) -> (u16, serde_json::Value) {
+        let body: Vec<String> = fields
+            .iter()
+            .map(|(k, v)| format!("{k}={}", v.bytes().map(|b| format!("%{b:02X}")).collect::<String>()))
+            .collect();
+        let req = ViewRequest {
+            method: "POST".into(),
+            target: RECORD_PATH.into(),
+            headers: vec![("Host".into(), "127.0.0.1:18789".into())],
+            body: body.join("&").into_bytes(),
+        };
+        let res = handle_request(root, opts, &req);
+        (res.status, serde_json::from_slice(&res.body).unwrap_or(serde_json::Value::Null))
+    }
+
+    fn page(root: &Path, opts: &ServeOptions) -> String {
+        let req = ViewRequest { method: "GET".into(), target: "/".into(), ..Default::default() };
+        String::from_utf8(handle_request(root, opts, &req).body).unwrap()
+    }
+
+    /// ページの「あなたがやること」の欄だけ。
+    fn todo(html: &str) -> String {
+        let start = html.find("<section class=\"todo").unwrap_or(0);
+        let end = html[start..].find("</section>").map(|e| start + e).unwrap_or(html.len());
+        html[start..end].to_string()
+    }
+
+    fn findings(root: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(root.join("daihon/state/findings"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn new_finding(root: &Path, before: &[String]) -> serde_json::Value {
+        let added: Vec<String> = findings(root).into_iter().filter(|f| !before.contains(f)).collect();
+        assert_eq!(added.len(), 1, "{added:?}");
+        serde_json::from_str(&std::fs::read_to_string(root.join("daihon/state/findings").join(&added[0])).unwrap()).unwrap()
+    }
+
+    fn state_sums(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        snapshot(&root.join("daihon/state"))
+    }
+
+    #[test]
+    fn decide_cards_have_choice_buttons() {
+        let dir = sample();
+        let opts = ServeOptions::new("tok".into());
+        let t = todo(&page(dir.path(), &opts));
+        let suggestion = "要件 r2 の「git のリポジトリを通して届く」を満たす置き場所をシナリオに書き";
+        assert!(t.contains(&format!("data-finding=\"{STUCK}\" data-pick=\"option\" data-choice=\"{suggestion}")), "{t}");
+        assert!(t.contains(&format!("data-finding=\"{STUCK}\" data-pick=\"consult\"")));
+        assert!(t.contains("data-spike=\"notify-permission\" data-pick=\"option\" data-choice=\"通知の代わりに、端末のベルとウィンドウの題名の変更で知らせる\""));
+        assert!(t.contains("data-spike=\"notify-permission\" data-pick=\"option\" data-choice=\"done-notify を見送る\""));
+        assert!(t.contains("data-spike=\"notify-permission\" data-pick=\"consult\""));
+        assert!(t.contains("class=\"choice-hint\""));
+        // 期限切れではないので「期限を延ばす」は無い
+        assert!(!t.contains("data-pick=\"extend\""));
+    }
+
+    #[test]
+    fn choosing_a_finding_option_places_a_human_finding() {
+        let dir = sample();
+        let root = dir.path();
+        let opts = ServeOptions::new("tok".into());
+        let content = snapshot(&root.join("daihon/scenarios"));
+        let before = findings(root);
+        let choice = "要件 r2 の「git のリポジトリを通して届く」を満たす置き場所をシナリオに書き、仮想のスクリプトも既定の置き場所で試す";
+        let (code, v) =
+            post(root, &opts, &[("token", "tok"), ("do", "choose"), ("finding", STUCK), ("pick", "option"), ("choice", choice)]);
+        assert_eq!(code, 200, "{v}");
+        assert!(v["undo"].as_str().is_some_and(|u| !u.is_empty()), "{v}");
+        let f = new_finding(root, &before);
+        assert_eq!(f["from"], "human");
+        assert_eq!(f["choice"], choice);
+        assert_eq!(f["answers"], STUCK);
+        assert_eq!(snapshot(&root.join("daihon/scenarios")), content);
+        assert!(!todo(&page(root, &opts)).contains(STUCK), "選んだ詰まりの知らせはもう出ない");
+        // 今の判断に無い選択肢は断る
+        let (code, _) = post(root, &opts, &[("token", "tok"), ("do", "choose"), ("finding", STUCK), ("pick", "option"), ("choice", "でたらめ")]);
+        assert_eq!(code, 400);
+    }
+
+    #[test]
+    fn consulting_on_a_spike_keeps_the_spike_and_validates() {
+        let dir = sample();
+        let root = dir.path();
+        let opts = ServeOptions::new("tok".into());
+        let spike_file = root.join("daihon/state/spikes/notify-permission.json");
+        let spike_before = std::fs::read(&spike_file).unwrap();
+        let before = findings(root);
+        let (code, v) = post(root, &opts, &[("token", "tok"), ("do", "choose"), ("spike", "notify-permission"), ("pick", "consult")]);
+        assert_eq!(code, 200, "{v}");
+        let f = new_finding(root, &before);
+        assert_eq!(f["from"], "human");
+        assert_eq!(f["spike"], "notify-permission");
+        assert_eq!(std::fs::read(&spike_file).unwrap(), spike_before);
+        assert!(!todo(&page(root, &opts)).contains("notify-permission"));
+        let p = Project::open(root).unwrap();
+        let errors: Vec<_> = crate::validate::validate_v2(&p.script)
+            .into_iter()
+            .filter(|i| i.severity == crate::issue::Severity::Error)
+            .collect();
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
+    fn undo_restores_approval_and_check() {
+        let dir = sample();
+        let root = dir.path();
+        let opts = ServeOptions::new("tok".into());
+        let approvals = root.join("daihon/state/approvals.json");
+        let a_before = std::fs::read(&approvals).unwrap();
+        let (code, v) = post(root, &opts, &[("token", "tok"), ("do", "approve"), ("persona", "two-machine-dev")]);
+        assert_eq!(code, 200);
+        assert!(v["message"].as_str().is_some());
+        let undo = v["undo"].as_str().unwrap().to_string();
+        let (code, _) = post(root, &opts, &[("token", "wrong"), ("do", "undo"), ("undo", &undo)]);
+        assert_eq!(code, 403);
+        assert_ne!(std::fs::read(&approvals).unwrap(), a_before, "違う合言葉では戻さない");
+        let (code, v) = post(root, &opts, &[("token", "tok"), ("do", "undo"), ("undo", &undo)]);
+        assert_eq!(code, 200, "{v}");
+        assert_eq!(std::fs::read(&approvals).unwrap(), a_before);
+        // 同じ印で 2 回は取り消せない
+        let (code, _) = post(root, &opts, &[("token", "tok"), ("do", "undo"), ("undo", &undo)]);
+        assert_eq!(code, 400);
+
+        let dn = root.join("daihon/state/scenarios/done-notify.json");
+        let dn_before = std::fs::read(&dn).unwrap();
+        let (code, v) =
+            post(root, &opts, &[("token", "tok"), ("do", "fail"), ("scenario", "done-notify"), ("check", "s2-c2"), ("reason", "押しまちがい")]);
+        assert_eq!(code, 200, "{v}");
+        let undo = v["undo"].as_str().unwrap().to_string();
+        let (code, _) = post(root, &opts, &[("token", "tok"), ("do", "undo"), ("undo", &undo)]);
+        assert_eq!(code, 200);
+        assert_eq!(std::fs::read(&dn).unwrap(), dn_before);
+    }
+
+    #[test]
+    fn undo_removes_untriaged_findings_and_brings_back_the_card() {
+        let dir = sample();
+        let root = dir.path();
+        let opts = ServeOptions::new("tok".into());
+        let (code, _) = post(
+            root,
+            &opts,
+            &[("token", "tok"), ("do", "fail"), ("scenario", "done-notify"), ("check", "s1-c1"), ("reason", "許可の確認が出なかった")],
+        );
+        assert_eq!(code, 200);
+        let listed = findings(root);
+        let (code, v) = post(root, &opts, &[("token", "tok"), ("do", "redo"), ("scenario", "done-notify"), ("check", "s1-c1")]);
+        assert_eq!(code, 200, "{v}");
+        assert_eq!(findings(root).len(), listed.len() + 1);
+        let (code, _) = post(root, &opts, &[("token", "tok"), ("do", "undo"), ("undo", v["undo"].as_str().unwrap())]);
+        assert_eq!(code, 200);
+        assert_eq!(findings(root), listed);
+
+        let (code, v) = post(root, &opts, &[("token", "tok"), ("do", "choose"), ("finding", STUCK), ("pick", "consult")]);
+        assert_eq!(code, 200, "{v}");
+        assert_eq!(findings(root).len(), listed.len() + 1);
+        assert!(!todo(&page(root, &opts)).contains(STUCK));
+        let (code, _) = post(root, &opts, &[("token", "tok"), ("do", "undo"), ("undo", v["undo"].as_str().unwrap())]);
+        assert_eq!(code, 200);
+        assert_eq!(findings(root), listed);
+        assert!(todo(&page(root, &opts)).contains(STUCK), "取り消すと詰まりの知らせがまた出る");
+    }
+
+    #[test]
+    fn undo_refuses_triaged_findings() {
+        let dir = sample();
+        let root = dir.path();
+        let opts = ServeOptions::new("tok".into());
+        let before = findings(root);
+        let (code, v) = post(root, &opts, &[("token", "tok"), ("do", "choose"), ("finding", STUCK), ("pick", "consult")]);
+        assert_eq!(code, 200, "{v}");
+        let f = new_finding(root, &before);
+        let triage = root.join("daihon/triage.md");
+        let mut text = std::fs::read_to_string(&triage).unwrap_or_else(|_| "# 発見の仕分け\n\n".into());
+        text.push_str(&format!("- `{}` [declined]: 試し\n", f["id"].as_str().unwrap()));
+        std::fs::write(&triage, text).unwrap();
+        let (code, _) = post(root, &opts, &[("token", "tok"), ("do", "undo"), ("undo", v["undo"].as_str().unwrap())]);
+        assert_eq!(code, 400);
+        assert_eq!(findings(root).len(), before.len() + 1);
+    }
+
+    #[test]
+    fn one_undo_restores_check_foundation_and_spike() {
+        let dir = sample();
+        let root = dir.path();
+        let opts = ServeOptions::new("tok".into());
+        // real-check-once の s6-c4 と同じ準備: s1-c1 の記録を消し、条件つき可の先行調査 notify-permission につなぐ
+        let dn = root.join("daihon/state/scenarios/done-notify.json");
+        let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&dn).unwrap()).unwrap();
+        v["checks"].as_object_mut().unwrap().remove("s1-c1");
+        std::fs::write(&dn, crate::state::to_json_string(&v)).unwrap();
+        let md = root.join("daihon/scenarios/done-notify.md");
+        let text = std::fs::read_to_string(&md).unwrap();
+        let mut out = String::new();
+        let mut hit = false;
+        let mut lines = text.lines().peekable();
+        while let Some(l) = lines.next() {
+            out.push_str(l);
+            out.push('\n');
+            if l.contains("[foundation] s1-c1:") && lines.peek() == Some(&"  - covers: r1") {
+                out.push_str(lines.next().unwrap());
+                out.push('\n');
+                out.push_str("  - spike: notify-permission\n");
+                hit = true;
+            }
+        }
+        assert!(hit, "見本の done-notify の s1-c1 の形が変わった");
+        std::fs::write(&md, out).unwrap();
+        let sums = state_sums(root);
+        let (code, v) = post(root, &opts, &[("token", "tok"), ("do", "pass"), ("scenario", "done-notify"), ("check", "s1-c1")]);
+        assert_eq!(code, 200, "{v}");
+        assert_ne!(state_sums(root), sums);
+        let (code, v) = post(root, &opts, &[("token", "tok"), ("do", "undo"), ("undo", v["undo"].as_str().unwrap())]);
+        assert_eq!(code, 200, "{v}");
+        assert_eq!(state_sums(root), sums);
     }
 }
