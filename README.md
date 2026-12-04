@@ -16,7 +16,7 @@
 
 **Daihon** (台本, *"script"*) is the format of the script that drives development with coding agents—the product spec, every scenario you expect, their requirements, step-by-step checks and personas—and the tool that tracks **how far the spec, the scenarios and the implementation have come**.
 
-Daihon does only that. It is one part of the Gekidan ecosystem:
+Daihon does only that. It is one part of the [Gekidan](https://github.com/maromocooo/Gekidan) ecosystem:
 
 | | Role | Writes to the script |
 | :--- | :--- | :--- |
