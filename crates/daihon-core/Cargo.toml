@@ -2,6 +2,7 @@
 name = "daihon-core"
 version = "0.1.0"
 edition = "2024"
+license = "MIT OR Apache-2.0"
 description = "Daihon の台本形式（v1・v2）の読み書き・形式チェック・状態の導出を行う共通クレート"
 
 [dependencies]
