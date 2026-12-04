@@ -178,3 +178,36 @@ fn waiting_requirement_links_to_the_top_todo_card() {
         }
     }
 }
+
+/// 一覧の行の「人の確認 n 件があなた待ち」は、「あなたがやること」の、そのシナリオのカードのうち一番上のものの
+/// id を指すリンクになる。そのシナリオのカードが無い行はリンクにしない。`--out` でも `--serve` でも同じ。
+#[test]
+fn waiting_row_links_to_the_scenarios_top_todo_card() {
+    let p = project();
+    for token in [None, Some("tok")] {
+        let mut meta = daihon_core::PageMeta::new("HEAD", "2026-12-04 00:00:00");
+        meta.token = token;
+        let html = daihon_core::render_page(&p.script, daihon_core::Base::FirstVisit, &meta);
+        let todo_at = html.find("<section class=\"todo\"").expect("あなたがやること");
+        let todo_end = todo_at + html[todo_at..].find("</section>").unwrap();
+        let todo = &html[todo_at..todo_end];
+        // 「あなたがやること」で一番上の done-notify のカード（確認の ID の欄が done-notify で始まるもの）
+        let card_id = todo
+            .split("<div class=\"task\"")
+            .skip(1)
+            .find(|c| c.contains("class=\"cid\">done-notify · "))
+            .and_then(|c| c.strip_prefix(" id=\""))
+            .and_then(|c| c.split('"').next())
+            .expect("done-notify の一番上のカードに id がある")
+            .to_string();
+        // 一覧の done-notify の行の「人の確認 n 件があなた待ち」がそのカードを指す
+        let row_at = html.find("<div class=\"sc-sub\"><span class=\"prio\">P1</span> done-notify · ").expect("done-notify の行");
+        let sub = &html[row_at..row_at + html[row_at..].find("</div>").unwrap()];
+        assert!(sub.contains(&format!("<a class=\"jump\" href=\"#{card_id}\"")), "{sub}");
+        assert!(sub.contains("件があなた待ち</a>"), "{sub}");
+        // 行のリンクはどれも、ページにある id を指す
+        for id in html.split("<a class=\"jump\" href=\"#").skip(1).map(|s| s.split('"').next().unwrap()) {
+            assert!(html.contains(&format!("id=\"{id}\"")), "行き先の無いリンク #{id}");
+        }
+    }
+}
