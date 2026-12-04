@@ -216,6 +216,19 @@ pub struct Detail {
     pub overview: String,
     pub requirements: Vec<Requirement>,
     pub steps: Vec<Step>,
+    /// `## 変更の要約` の行（`- <YYYY-MM-DD>: <何が変わったか>`）。書いた順。
+    /// 人が読むための添え書きなので、定義のハッシュにも `daihon diff` にも入れない。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub change_notes: Vec<ChangeNote>,
+}
+
+/// `## 変更の要約` の 1 行。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ChangeNote {
+    /// `YYYY-MM-DD`。
+    pub date: String,
+    /// 何が変わったかの 1 行。
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
