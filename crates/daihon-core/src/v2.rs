@@ -12,7 +12,7 @@ use crate::config::CoreConfig;
 use crate::issue::Issue;
 use crate::md::{dedent, fm_str, fm_str_list, parse_subline, sections, split_doc, split_list};
 use crate::script::{
-    Check, Dependency, Detail, Disposition, Mode, Persona, Priority, Requirement, ScenarioEntry, Script, Spec, Spike,
+    ChangeNote, Check, Dependency, Detail, Disposition, Mode, Persona, Priority, Requirement, ScenarioEntry, Script, Spec, Spike,
     Step, TriageEntry, Version,
 };
 use crate::source::ScriptSource;
@@ -872,7 +872,25 @@ pub(crate) fn parse_detail(text: &str, rel: &str, stem: &str, issues: &mut Vec<I
         }
     }
 
-    Some((id, Detail { path: rel.to_string(), hosts, overview, requirements, steps }))
+    let change_notes = find(CHANGE_NOTES_SECTION).map(|s| parse_change_notes(&s.lines)).unwrap_or_default();
+
+    Some((id, Detail { path: rel.to_string(), hosts, overview, requirements, steps, change_notes }))
+}
+
+/// シナリオの詳細の、何が変わったかを書く置き場の見出し（仕様 13 章）。
+pub const CHANGE_NOTES_SECTION: &str = "変更の要約";
+
+/// `## 変更の要約` の行（`- <YYYY-MM-DD>: <何が変わったか>`）を読む。
+/// 人が読むための添え書きなので、形が崩れた行は黙って読み飛ばす（指摘を増やさない。r3）。
+fn parse_change_notes(lines: &[(usize, &str)]) -> Vec<ChangeNote> {
+    lines
+        .iter()
+        .filter_map(|&(_, line)| {
+            let (date, text) = line.trim().strip_prefix("- ")?.split_once(':')?;
+            let (date, text) = (date.trim(), text.trim());
+            (is_date(date) && !text.is_empty()).then(|| ChangeNote { date: date.to_string(), text: text.to_string() })
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------

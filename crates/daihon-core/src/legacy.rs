@@ -304,6 +304,7 @@ pub fn parse_v1_file(text: &str, rel: &str, issues: &mut Vec<Issue>) -> Option<L
             overview: crate::common::norm_block(&overview_lines.join("\n")),
             requirements: Vec::new(),
             steps,
+            change_notes: Vec::new(),
         }),
         legacy: Some(Legacy {
             path: rel.to_string(),

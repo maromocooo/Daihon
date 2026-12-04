@@ -34,7 +34,7 @@ use crate::derive::{
 };
 use crate::diff::{DiffEntry, DiffKind, diff};
 use crate::project::{CoreError, CoreResult, Project};
-use crate::script::{Dependency, Mode, Persona, ScenarioEntry, Script, Version};
+use crate::script::{ChangeNote, Dependency, Mode, Persona, ScenarioEntry, Script, Version};
 use crate::state::{By, Record, RecordState};
 use crate::statelock::{AgentTimeRecord, agent_time_records};
 use crate::visit::{DEFAULT_VISIT_GAP, VisitBase, remembered_snapshots, take_visit};
@@ -381,8 +381,18 @@ fn field_label(f: &str) -> &str {
     }
 }
 
+/// 比べる相手のあとに足された `## 変更の要約` の行（相手に同じ行があるものは除く）。
+fn new_change_notes<'a>(base: Option<&Script>, entry: Option<&'a ScenarioEntry>) -> Vec<&'a ChangeNote> {
+    let Some(cur) = entry.and_then(|e| e.detail.as_ref()) else { return Vec::new() };
+    let old: &[ChangeNote] = match base.and_then(|b| b.scenario(&entry?.id)).and_then(|e| e.detail.as_ref()) {
+        Some(d) => &d.change_notes,
+        None => &[],
+    };
+    cur.change_notes.iter().filter(|n| !old.contains(n)).collect()
+}
+
 /// 変更の一覧の 1 件。
-fn change_item(d: &DiffEntry, script: &Script) -> String {
+fn change_item(d: &DiffEntry, script: &Script, base: Option<&Script>) -> String {
     let id = escape_html(&d.id);
     let entry = script.scenario(&d.id);
     let desc = |fallback: &str| -> String {
@@ -429,15 +439,33 @@ fn change_item(d: &DiffEntry, script: &Script) -> String {
         ),
         DiffKind::Detailed => ("変更", "t-chg", desc(""), sub("詳細（要件と手順）を書いた")),
         DiffKind::StepsChanged => {
+            // 何が変わったかの 1 行（比べる相手のあとに足されたもの）と、確認の件数で読ませる。
+            // チェックの ID は、その項目を開いたときだけ出す（閉じた <details> の中）。
             let pick = |prefix: char| d.checks.iter().filter(|c| c.starts_with(prefix)).map(|c| c[1..].to_string()).collect::<Vec<_>>();
-            let mut parts = Vec::new();
-            for (prefix, label) in [('+', "チェック追加"), ('~', "チェック変更"), ('-', "チェック削除")] {
+            let mut counts = Vec::new();
+            let mut ids_parts = Vec::new();
+            for (prefix, label, verb) in [('+', "チェック追加", "追加"), ('~', "チェック変更", "変更"), ('-', "チェック削除", "消した")] {
                 let ids = pick(prefix);
                 if !ids.is_empty() {
-                    parts.push(format!("{label} {}", escape_html(&ids.join(", "))));
+                    counts.push(format!("{} 個を{verb}", ids.len()));
+                    ids_parts.push(format!("{label} {}", escape_html(&ids.join(", "))));
                 }
             }
-            ("変更", "t-chg", desc(""), sub(&format!("手順の {}", parts.join("、"))))
+            let count_text = if counts.is_empty() { "手順を変更".to_string() } else { format!("確認 {}", counts.join("、")) };
+            let mut lines = String::new();
+            for n in new_change_notes(base, entry) {
+                let _ = write!(lines, "<div class=\"chg-note\">{}</div>", inline(&n.text));
+            }
+            let ids_html = if ids_parts.is_empty() {
+                String::new()
+            } else {
+                format!("<details class=\"chg-ids\"><summary>チェックの ID</summary><div class=\"sc-sub\">{}</div></details>", ids_parts.join("、"))
+            };
+            return format!(
+                "<div class=\"change\"><span class=\"tag t-chg\">変更</span><div>{}{lines}<div class=\"sc-sub\">{}</div>{ids_html}</div></div>\n",
+                desc(""),
+                sub(&count_text)
+            );
         }
         DiffKind::PersonaAdded => {
             let name = script.persona(&d.id).map(|p| p.name.clone()).unwrap_or_default();
@@ -1704,6 +1732,8 @@ code { font: .9em ui-monospace, SFMono-Regular, Menlo, monospace; }
 .changes { padding: 6px 16px; }
 .change { display: flex; gap: 10px; padding: 8px 0; border-bottom: 1px dashed var(--line); font-size: 14px; }
 .change:last-child { border-bottom: 0; }
+.chg-note { font-size: 13px; margin-top: 2px; }
+.chg-ids summary { font-size: 12px; color: var(--faint); cursor: pointer; }
 .tag { flex: none; display: inline-block; font-size: 11px; font-weight: 700; border-radius: 6px; padding: 1px 7px; height: fit-content; margin-top: 3px; vertical-align: 1px; }
 .t-add { background: var(--ok-bg); color: var(--ok); }
 .t-chg { background: var(--wait-bg); color: var(--wait); }
@@ -2138,7 +2168,7 @@ pub fn render_page(script: &Script, base: Base<'_>, meta: &PageMeta<'_>) -> Stri
     let list_changes = |h: &mut String| {
         h.push_str("<div class=\"card changes\">\n");
         for d in &entries {
-            h.push_str(&change_item(d, script));
+            h.push_str(&change_item(d, script, base_script));
         }
         for c in &changes_of_state {
             h.push_str(&state_change_item(c, script, times));
@@ -2437,6 +2467,65 @@ mod tests {
         let row = |desc: &str| rows.lines().find(|l| l.contains("sc-desc") && l.contains(desc)).unwrap().to_string();
         assert!(row(">足す").contains(">追加<"));
         assert!(row(">よく試す").contains(">変更<"));
+    }
+
+    fn load_with_detail(detail: &str) -> Project {
+        let mut mem = MemSource::default();
+        mem.insert("daihon/spec.md", "---\ndaihon: 2\nproject: demo\n---\n\n## 目的\n- 試す\n");
+        mem.insert(
+            "daihon/personas/solo.md",
+            "---\nid: solo\nname: ひとり\n---\n\n## 人物像\nひとりで作る人。\n\n## 前提知識\n- `git` が分かる\n\n## 我慢できないこと\n- 待たされること\n\n## しないこと\n- 設定を書くこと\n",
+        );
+        mem.insert("daihon/scenarios.md", "## シナリオ\n- `a-b` [P1] @solo: 試す\n");
+        mem.insert("daihon/scenarios/a-b.md", detail);
+        Project::load(&mem).unwrap()
+    }
+
+    const DETAIL_BASE: &str = "---\nid: a-b\n---\n\n## 概要\n試す。\n\n## 要件\n- r1: 動く\n\n## ステップ\n\n### Step 1: 試す\n- [auto] s1-c1: a を打つ → b が出る\n  - covers: r1\n- [auto] s1-c2: c を打つ → d が出る\n  - covers: r1\n";
+
+    #[test]
+    fn steps_change_reads_as_note_and_counts_with_ids_folded() {
+        let old_detail = format!("{DETAIL_BASE}\n## 変更の要約\n- 2026-12-01: 最初の確認を書いた\n");
+        let new_detail = format!(
+            "{}\n## 変更の要約\n- 2026-12-01: 最初の確認を書いた\n- 2026-12-04: 出る文字を絞り、確認を足した\n- 2026-12-04: 二つ目の行\n- 崩れた行\n",
+            DETAIL_BASE.replace("b が出る", "b だけが出る").replace(
+                "  - covers: r1\n- [auto] s1-c2",
+                "  - covers: r1\n- [auto] s1-c3: e を打つ → f が出る\n  - covers: r1\n- [auto] s1-c2"
+            )
+        );
+        let old = load_with_detail(&old_detail);
+        let new = load_with_detail(&new_detail);
+        assert_eq!(new.script.scenario("a-b").unwrap().detail.as_ref().unwrap().change_notes.len(), 3);
+        let html = render_page(&new.script, Base::Script(&old.script), &meta());
+        let sec = between(&html, "<h2>HEAD と比べた変更", "<h2>進み具合");
+        assert!(sec.contains("出る文字を絞り、確認を足した") && sec.contains("二つ目の行"), "{sec}");
+        assert!(!sec.contains("最初の確認を書いた"), "{sec}");
+        assert!(sec.contains("確認 1 個を追加、1 個を変更"), "{sec}");
+        // ID は閉じた <details> の中にだけ
+        let det = sec.find("<details class=\"chg-ids\">").unwrap();
+        for id in ["s1-c1", "s1-c3"] {
+            assert!(sec.find(id).unwrap() > det, "{id} が <details> の外にある: {sec}");
+        }
+
+        // 1 行を書かずに変えたときは件数だけ
+        let plain = load_with_detail(&DETAIL_BASE.replace("d が出る", "d と e が出る"));
+        let base = load_with_detail(DETAIL_BASE);
+        let html = render_page(&plain.script, Base::Script(&base.script), &meta());
+        let sec = between(&html, "<h2>HEAD と比べた変更", "<h2>進み具合");
+        assert!(sec.contains("確認 1 個を変更") && !sec.contains("個を追加") && !sec.contains("chg-note"), "{sec}");
+        assert!(sec.find("s1-c2").unwrap() > sec.find("<details class=\"chg-ids\">").unwrap());
+    }
+
+    #[test]
+    fn change_notes_do_not_touch_hashes_or_diff() {
+        let base = load_with_detail(DETAIL_BASE);
+        let noted = load_with_detail(&format!("{DETAIL_BASE}\n## 変更の要約\n- 2026-12-04: 確認を足した\n"));
+        assert_eq!(format!("{:?}", base.report.issues), format!("{:?}", noted.report.issues));
+        assert!(diff(&base.script, &noted.script).is_empty());
+        let hashes = |p: &Project| {
+            p.script.scenario("a-b").unwrap().detail.as_ref().unwrap().steps.iter().flat_map(|s| s.checks.iter().map(|c| c.def_hash.clone())).collect::<Vec<_>>()
+        };
+        assert_eq!(hashes(&base), hashes(&noted));
     }
 
     #[test]
