@@ -12,7 +12,7 @@
 
 # Daihon（シナリオ駆動開発の台本の形式）
 
-[![CI](https://github.com/maromocooo/Daihon/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/maromocooo/Daihon/actions/workflows/ci.yml)
+[![CI](https://github.com/maromocooo/Daihon/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/maromocooo/Daihon/actions/workflows/ci.yml)
 
 Daihon は、コーディングエージェントとの開発を進める台本（プロジェクトの仕様、想定されるシナリオ、要件、操作手順とチェック、ペルソナ）の**形式**と、**仕様・シナリオ・実装がどこまで進んだか**を管理するものです。
 
