@@ -36,7 +36,7 @@ pub(crate) fn split_doc(text: &str) -> Doc<'_> {
         if raw.trim().is_empty() {
             doc.front_matter = Some(Map::new());
         } else {
-            match serde_yml::from_str::<serde_yml::Value>(&raw) {
+            match serde_norway::from_str::<serde_norway::Value>(&raw) {
                 Ok(v) => match serde_json::to_value(&v) {
                     Ok(Value::Object(m)) => doc.front_matter = Some(m),
                     Ok(_) => doc.yaml_error = Some("front matter はキーと値のマッピングである必要があります".into()),

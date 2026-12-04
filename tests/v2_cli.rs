@@ -10,7 +10,14 @@ fn bin() -> &'static str {
 }
 
 fn run(dir: &Path, args: &[&str]) -> Output {
-    Command::new(bin()).args(args).current_dir(dir).env_remove("DAIHON_AGENT").output().expect("run daihon")
+    // 呼んだ側（Kantoku の修正ループなど）から引き継いだ目印で、移ったコマンドの断り方が変わらないようにする。
+    Command::new(bin())
+        .args(args)
+        .current_dir(dir)
+        .env_remove("DAIHON_AGENT")
+        .env_remove("DAIHON_INTERNAL_RUN")
+        .output()
+        .expect("run daihon")
 }
 
 fn stdout(o: &Output) -> String {

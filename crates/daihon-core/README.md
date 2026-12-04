@@ -7,7 +7,7 @@ Daihon の台本（v1・v2）を読み書きする共通クレートです。台
 daihon-core = { git = "https://github.com/maromocooo/Daihon", branch = "dev" }
 ```
 
-UI・HTTP のクレートには依存しません（serde・serde_json・serde_yml・toml・sha2・chrono・anyhow だけ）。
+UI・HTTP のクレートには依存しません（serde・serde_json・serde_norway・toml・sha2・chrono・anyhow だけ）。
 
 ## API の要約
 
