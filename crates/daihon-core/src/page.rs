@@ -1296,7 +1296,9 @@ fn waiting_lines(script: &Script, v: &ScenarioView) -> Vec<String> {
         .collect()
 }
 
-fn status_note(v: &ScenarioView) -> String {
+/// 一覧の行の状態の文（HTML）。人の確認待ちのときの「人の確認 n 件があなた待ち」は、`jump`（そのシナリオの
+/// カードのうち「あなたがやること」で一番上のものの id）があれば、そこに飛ぶリンクにする。無ければ文字のまま。
+fn status_note(v: &ScenarioView, jump: Option<&str>) -> String {
     match v.status {
         Status::Failed => format!("止まっている · {} 件が落ちた", v.counts.failed),
         Status::ReadyForManual => {
@@ -1306,7 +1308,14 @@ fn status_note(v: &ScenarioView) -> String {
                 .flat_map(|s| s.checks.iter())
                 .filter(|c| c.mode == Mode::Manual && matches!(c.status, CheckStatus::Pending | CheckStatus::Stale))
                 .count();
-            format!("人の確認待ち · 人の確認 {n} 件があなた待ち")
+            let wait = format!("人の確認 {n} 件があなた待ち");
+            match jump {
+                Some(id) => format!(
+                    "人の確認待ち · <a class=\"jump\" href=\"#{}\" title=\"「あなたがやること」のカードに飛ぶ\">{wait}</a>",
+                    escape_html(id)
+                ),
+                None => format!("人の確認待ち · {wait}"),
+            }
         }
         Status::InProgress => "作業中".into(),
         Status::Pending => "未検証（まだ見張りにかけていない）".into(),
@@ -1346,7 +1355,13 @@ fn scenario_row(
     if show_personas(script) && !e.personas.is_empty() {
         let _ = write!(sub, " · {}", escape_html(&personas_text(&e.personas)));
     }
-    let _ = write!(sub, " · {}", status_note(v));
+    // そのシナリオのカードのうち「あなたがやること」で一番上のもの（まとめた 1 枚を含む）。
+    let row_jump = anchors
+        .iter()
+        .filter(|((sc, _), _)| sc == &e.id)
+        .min_by_key(|(_, (i, _))| *i)
+        .map(|(_, (_, id))| id.as_str());
+    let _ = write!(sub, " · {}", status_note(v, row_jump));
     let _ = writeln!(h, "<div class=\"sc-sub\">{sub}</div>");
     for w in waiting_lines(script, v) {
         let _ = writeln!(h, "<div class=\"waiting\">{w}</div>");
@@ -1730,6 +1745,7 @@ details.sc > summary::-webkit-details-marker { display: none; }
 .st { font-size: 12px; font-weight: 700; }
 .st.ok { color: var(--ok); } .st.bad { color: var(--bad); } .st.wait { color: var(--wait); } .st.none { color: var(--none); }
 a.st.jump { text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.sc-sub a.jump { color: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 section.todo .task { scroll-margin-top: 16px; }
 section.todo .task:target { outline: 3px solid var(--wait); outline-offset: 2px; }
 .why { font-size: 12px; color: var(--sub); }
