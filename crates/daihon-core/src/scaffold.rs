@@ -108,7 +108,7 @@ fn yaml_value_lines(key: &str, value: &Value) -> String {
             out
         }
         Value::Object(_) => {
-            let body = serde_yml::to_string(value).unwrap_or_default();
+            let body = serde_norway::to_string(value).unwrap_or_default();
             let mut out = format!("{key}:\n");
             for l in body.lines() {
                 out.push_str(&format!("  {l}\n"));

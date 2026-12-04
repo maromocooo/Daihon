@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use chrono::DateTime;
-use serde_yml::Value;
+use serde_norway::Value;
 
 use crate::model::scenario::{
     CheckItem, CheckState, FrontMatter, Priority, Scenario, ScenarioKind, ScenarioStatus, Step,
@@ -163,7 +163,7 @@ fn parse_front_matter(
     path: Option<&Path>,
     issues: &mut Vec<ValidationIssue>,
 ) -> Option<FrontMatter> {
-    let value: Value = match serde_yml::from_str(raw) {
+    let value: Value = match serde_norway::from_str(raw) {
         Ok(v) => v,
         Err(err) => {
             issues.push(ValidationIssue::new(
@@ -377,7 +377,7 @@ fn parse_front_matter(
 }
 
 fn parse_optional_rfc3339(
-    map: &serde_yml::Mapping,
+    map: &serde_norway::Mapping,
     raw: &str,
     key: &str,
     path: Option<&Path>,
@@ -409,7 +409,7 @@ fn parse_optional_rfc3339(
 }
 
 fn parse_optional_non_empty_str(
-    map: &serde_yml::Mapping,
+    map: &serde_norway::Mapping,
     raw: &str,
     key: &str,
     path: Option<&Path>,
@@ -430,7 +430,7 @@ fn parse_optional_non_empty_str(
 }
 
 fn parse_optional_str_list(
-    map: &serde_yml::Mapping,
+    map: &serde_norway::Mapping,
     raw: &str,
     key: &str,
     path: Option<&Path>,
