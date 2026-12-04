@@ -811,6 +811,10 @@ struct Task {
     later: bool,
     /// その場で開くモーダル（`<dialog>` の id と、ボタンの文言）。
     open_dialog: Option<(String, &'static str)>,
+    /// カードに付ける id（シナリオの詳細の「あなた待ち」から飛ぶ先）。人の確認のカードだけに付ける。
+    anchor: Option<String>,
+    /// このカード 1 枚で記録できる人の確認（シナリオ id・確認 id）。
+    covers: Vec<(String, String)>,
 }
 
 impl Task {
@@ -828,6 +832,8 @@ impl Task {
             buttons: Vec::new(),
             later: false,
             open_dialog: None,
+            anchor: None,
+            covers: Vec::new(),
         }
     }
 
@@ -839,6 +845,9 @@ impl Task {
         };
         let mut h = String::new();
         h.push_str("<div class=\"task\"");
+        if let Some(id) = &self.anchor {
+            let _ = write!(h, " id=\"{}\"", escape_html(id));
+        }
         for (k, v) in &self.data {
             let _ = write!(h, " data-{k}=\"{}\"", escape_html(v));
         }
@@ -1123,6 +1132,7 @@ fn collect_tasks(script: &Script, report: &StatusReport, token: Option<&str>, ap
                 if let Some(tok) = token {
                     t.buttons.extend(check_forms(tok, &v.id, &c.id, false));
                 }
+                t.covers.push((v.id.clone(), c.id.clone()));
                 manual.push(t);
             } else if c.foundation_confirmed == Some(false) {
                 let (body, details) = manual_card_lines(script, &v.id, &c.id, &c.text);
@@ -1142,11 +1152,47 @@ fn collect_tasks(script: &Script, report: &StatusReport, token: Option<&str>, ap
                 if let Some(tok) = token {
                     t.buttons.extend(check_forms(tok, &v.id, &c.id, true));
                 }
+                t.covers.push((v.id.clone(), c.id.clone()));
                 manual.push(t);
             }
         }
     }
-    decide.into_iter().chain(approve).chain(manual).collect()
+    let mut tasks: Vec<Task> = decide.into_iter().chain(approve).chain(manual).collect();
+    assign_anchors(&mut tasks);
+    tasks
+}
+
+/// 人の確認のカードに、ページの中で重ならない id を付ける（`todo-<シナリオ>-<確認>`）。
+fn assign_anchors(tasks: &mut [Task]) {
+    let mut used: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for t in tasks.iter_mut() {
+        let Some((sc, ck)) = t.covers.first() else { continue };
+        let safe = |s: &str| -> String { s.chars().map(|ch| if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' { ch } else { '_' }).collect() };
+        let base = format!("todo-{}-{}", safe(sc), safe(ck));
+        let mut id = base.clone();
+        let mut n = 2;
+        while used.contains(&id) {
+            id = format!("{base}-{n}");
+            n += 1;
+        }
+        used.insert(id.clone());
+        t.anchor = Some(id);
+    }
+}
+
+/// 人の確認（シナリオ id・確認 id）から、それを記録できる「あなたがやること」のカードの id への対応。
+/// 1 つの確認が 2 枚以上のカードに出るときは、上にあるほう（先に出るほう）を取る。
+type TodoAnchors = BTreeMap<(String, String), (usize, String)>;
+
+fn todo_anchors(tasks: &[Task]) -> TodoAnchors {
+    let mut m = TodoAnchors::new();
+    for (i, t) in tasks.iter().enumerate() {
+        let Some(id) = &t.anchor else { continue };
+        for key in &t.covers {
+            m.entry(key.clone()).or_insert((i, id.clone()));
+        }
+    }
+    m
 }
 
 // ---------------------------------------------------------------------------
@@ -1277,6 +1323,7 @@ fn scenario_row(
     order: usize,
     marks: &BTreeMap<String, &'static str>,
     token: Option<&str>,
+    anchors: &TodoAnchors,
 ) -> String {
     let bucket = Bucket::of(script, v);
     let prio = e.priority.map(|p| p.to_string());
@@ -1332,9 +1379,27 @@ fn scenario_row(
             for r in &d.requirements {
                 let mine: Vec<&CheckView> = checks.iter().copied().filter(|c| covers_of(c).iter().any(|x| x == &r.id)).collect();
                 let (label, cls) = requirement_state(v, &mine);
+                // あなた待ちなら、残りの人の確認のカードのうち「あなたがやること」で一番上のものに飛べるリンクにする。
+                // 飛ぶ先のカードが無ければリンクにしない（行き先の無いリンクを出さない）。
+                let jump = (cls == "wait")
+                    .then(|| {
+                        mine.iter()
+                            .filter(|c| c.status != CheckStatus::Passed)
+                            .filter_map(|c| anchors.get(&(e.id.clone(), c.id.clone())))
+                            .min_by_key(|(i, _)| *i)
+                            .map(|(_, id)| id.clone())
+                    })
+                    .flatten();
+                let state = match jump {
+                    Some(id) => format!(
+                        "<a class=\"st {cls} jump\" href=\"#{}\" title=\"「あなたがやること」のカードに飛ぶ\">{label}</a>",
+                        escape_html(&id)
+                    ),
+                    None => format!("<span class=\"st {cls}\">{label}</span>"),
+                };
                 let _ = writeln!(
                     h,
-                    "<details class=\"req\"><summary><span class=\"req-text\">{}</span> <span class=\"st {cls}\">{label}</span> <span class=\"req-n\">確認 {}</span></summary>",
+                    "<details class=\"req\"><summary><span class=\"req-text\">{}</span> {state} <span class=\"req-n\">確認 {}</span></summary>",
                     inline(&r.text),
                     mine.len()
                 );
@@ -1664,6 +1729,9 @@ details.sc > summary::-webkit-details-marker { display: none; }
 .cid { font-size: 11px; color: var(--faint); }
 .st { font-size: 12px; font-weight: 700; }
 .st.ok { color: var(--ok); } .st.bad { color: var(--bad); } .st.wait { color: var(--wait); } .st.none { color: var(--none); }
+a.st.jump { text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+section.todo .task { scroll-margin-top: 16px; }
+section.todo .task:target { outline: 3px solid var(--wait); outline-offset: 2px; }
 .why { font-size: 12px; color: var(--sub); }
 details.folded > summary { list-style: none; cursor: pointer; font-size: 13px; color: var(--sub); padding: 8px 4px; }
 details.folded > summary::-webkit-details-marker { display: none; }
@@ -1996,6 +2064,7 @@ pub fn render_page(script: &Script, base: Base<'_>, meta: &PageMeta<'_>) -> Stri
     let bucket_of = |e: &ScenarioEntry| views.get(e.id.as_str()).map_or(Bucket::Pending, |v| Bucket::of(script, v));
     let count = |b: Bucket| active.iter().filter(|e| bucket_of(e) == b).count();
     let tasks = collect_tasks(script, &report, token, &meta.approved_personas);
+    let anchors = todo_anchors(&tasks);
 
     let mut h = String::new();
     h.push_str("<!doctype html>\n<html lang=\"ja\">\n<head>\n<meta charset=\"utf-8\">\n");
@@ -2167,7 +2236,7 @@ pub fn render_page(script: &Script, base: Base<'_>, meta: &PageMeta<'_>) -> Stri
         }
         for e in &rows {
             if let Some(v) = views.get(e.id.as_str()) {
-                h.push_str(&scenario_row(script, e, v, order_of(&e.id), &marks, token));
+                h.push_str(&scenario_row(script, e, v, order_of(&e.id), &marks, token, &anchors));
             }
         }
         if b == Bucket::Done && !rows.is_empty() {

@@ -141,3 +141,40 @@ pub fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
         }
     }
 }
+
+/// シナリオの詳細の「あなた待ち」は、「あなたがやること」の、その要件の残りの人の確認のカードのうち
+/// 一番上のものの id を指すリンクになる。`--out`（合言葉なし）でも `--serve`（合言葉あり）でも同じ。
+#[test]
+fn waiting_requirement_links_to_the_top_todo_card() {
+    let p = project();
+    for token in [None, Some("tok")] {
+        let mut meta = daihon_core::PageMeta::new("HEAD", "2026-12-04 00:00:00");
+        meta.token = token;
+        let html = daihon_core::render_page(&p.script, daihon_core::Base::FirstVisit, &meta);
+        let todo_at = html.find("<section class=\"todo\"").expect("あなたがやること");
+        let todo_end = todo_at + html[todo_at..].find("</section>").unwrap();
+        // 「あなたがやること」で一番上の done-notify の人の確認のカード
+        let todo = &html[todo_at..todo_end];
+        let card_id = todo
+            .split("<div class=\"task\"")
+            .skip(1)
+            .find(|c| c.contains("k-manual") && c.contains("done-notify"))
+            .and_then(|c| c.strip_prefix(" id=\""))
+            .and_then(|c| c.split('"').next())
+            .expect("done-notify の人の確認のカードに id がある")
+            .to_string();
+        assert_eq!(html.matches(&format!("id=\"{card_id}\"")).count(), 1);
+        // done-notify の行の要件 r1 の「あなた待ち」がそのカードを指す
+        let row_at = html.find("done-notify · ").expect("done-notify の行");
+        let row = &html[row_at..row_at + html[row_at..].find("</details>\n</div>\n</details>").unwrap()];
+        let req = &row[row.find("コマンドが終わったら、成否と一緒に通知が出る</span>").unwrap()..];
+        let req = &req[..req.find("</summary>").unwrap()];
+        assert!(req.contains(&format!("href=\"#{card_id}\"")), "{req}");
+        // 「あなた待ち」のリンクはどれも、ページにある id を指す
+        let links: Vec<&str> = html.split("<a class=\"st wait jump\" href=\"#").skip(1).map(|s| s.split('"').next().unwrap()).collect();
+        assert!(!links.is_empty());
+        for id in links {
+            assert!(html.contains(&format!("id=\"{id}\"")), "行き先の無いリンク #{id}");
+        }
+    }
+}
