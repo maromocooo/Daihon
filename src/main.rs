@@ -930,13 +930,21 @@ fn cmd_context_core(
 fn cmd_diff(workdir: &Path, since: &str, json: bool) -> Result<ExitCode> {
     let project = v2cmd::open_if_v2(workdir)
         .ok_or_else(|| anyhow::anyhow!("`daihon diff` は v2 の台本だけで使えます"))?;
-    let old = daihon_core::Project::at_git_rev(workdir, since, &project.script.dir)?;
+    let (old, unborn) = daihon_core::Project::at_git_rev_or_unborn(workdir, since, &project.script.dir)?;
     let entries = daihon_core::diff(&old.script, &project.script);
+    let against = if unborn { "commit がまだ無いので、空の台本と比べて".to_string() } else { format!("{since} と比べて") };
     if json {
+        // 標準出力は JSON だけにする。空と比べた知らせは標準エラーへ。
+        if unborn {
+            eprintln!("{against}");
+        }
         println!("{}", serde_json::to_string_pretty(&entries)?);
     } else if entries.is_empty() {
-        println!("変更なし（{since} と比べて）");
+        println!("変更なし（{against}）");
     } else {
+        if unborn {
+            println!("{against}:");
+        }
         print!("{}", daihon_core::render_diff(&entries));
     }
     Ok(ExitCode::SUCCESS)
