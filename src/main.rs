@@ -19,6 +19,9 @@ use daihon::model::{
 use daihon::tui::{run_tui, run_tui_v2};
 use daihon::{moved, v1, v2cmd};
 
+mod build_info;
+mod source_hash;
+
 #[derive(Debug, Parser)]
 #[command(
     name = "daihon",
@@ -276,6 +279,13 @@ enum Commands {
         dry_run: bool,
     },
 
+    /// 実行ファイルを作ったときの commit とソースのハッシュを出し、いまのソースと同じかを比べる（DAIHON_BUILD_SOURCE で比べる場所を差し替えられる）
+    BuildInfo {
+        /// 1 つの JSON のオブジェクトで出す（name・version・commit・source・source_hash・source_hash_now・source_check）
+        #[arg(long)]
+        json: bool,
+    },
+
     /// （Kantoku に移りました）git フックの設置
     #[command(hide = true, disable_help_flag = true)]
     Hook {
@@ -384,6 +394,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Fix { args } => return Ok(moved::run("fix", args)),
         Commands::Notify { args } => return Ok(moved::run("notify", args)),
         Commands::Hook { args } => return Ok(moved::run("hook", args)),
+        Commands::BuildInfo { json } => {
+            build_info::run(*json);
+            return Ok(ExitCode::SUCCESS);
+        }
         _ => {}
     }
 
@@ -502,7 +516,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         | Commands::Watch { .. }
         | Commands::Fix { .. }
         | Commands::Notify { .. }
-        | Commands::Hook { .. } => unreachable!(),
+        | Commands::Hook { .. }
+        | Commands::BuildInfo { .. } => unreachable!(),
 
         Commands::Check {
             scenario_id,
