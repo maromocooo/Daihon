@@ -66,6 +66,38 @@ impl Project {
         let mem = git_source_at(root, rev, dir)?;
         Ok(Project::load_v2_or_empty(&mem, dir))
     }
+
+    /// [`Project::at_git_rev`] と同じだが、commit がまだ無いリポジトリの `HEAD` は空の台本とみなす。
+    ///
+    /// 戻り値の 2 つ目は、commit が無いので空の台本とみなしたか。空とみなすのは `rev` が `HEAD` のときだけで、
+    /// 無い名前の ref は今までどおりエラー。
+    pub fn at_git_rev_or_unborn(root: &Path, rev: &str, dir: &str) -> CoreResult<(Project, bool)> {
+        if rev == "HEAD" && head_is_unborn(root) {
+            return Ok((Project::empty_v2(dir), true));
+        }
+        Ok((Project::at_git_rev(root, rev, dir)?, false))
+    }
+}
+
+/// `root` が git の作業ツリーの中にあって、commit がまだ 1 つも無い（HEAD が指す先が無い）か。
+///
+/// git の管理下にない・git を実行できない、のときは `false`。
+pub fn head_is_unborn(root: &Path) -> bool {
+    let inside = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .output()
+        .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "true");
+    if !inside {
+        return false;
+    }
+    Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "-q", "--verify", "HEAD^{commit}"])
+        .output()
+        .is_ok_and(|o| !o.status.success())
 }
 
 /// `root` からの相対パス `rel` のファイルの、git の履歴にある版（新しい順に最大 `limit` 件）から、`pred` に合う最初の中身を返す。
@@ -145,5 +177,27 @@ mod tests {
         assert_eq!(mem.read("daihon/scenarios.md").as_deref(), Some("## シナリオ\n"));
         assert!(mem.read("README.md").is_none());
         assert!(git_source_at(root, "no-such-rev", "daihon").is_err());
+        assert!(!head_is_unborn(root));
+        let (_, unborn) = Project::at_git_rev_or_unborn(root, "HEAD", "daihon").unwrap();
+        assert!(!unborn);
+    }
+
+    #[test]
+    fn unborn_head_is_empty_but_unknown_ref_is_error() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path();
+        let o = Command::new("git").arg("-C").arg(root).args(["init", "-q"]).output().unwrap();
+        assert!(o.status.success());
+        assert!(head_is_unborn(root));
+        let (p, unborn) = Project::at_git_rev_or_unborn(root, "HEAD", "daihon").unwrap();
+        assert!(unborn);
+        assert!(p.script.scenarios.is_empty());
+        assert!(Project::at_git_rev_or_unborn(root, "no-such-ref", "daihon").is_err());
+    }
+
+    #[test]
+    fn not_a_repo_is_not_unborn() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        assert!(!head_is_unborn(tmp.path()));
     }
 }
