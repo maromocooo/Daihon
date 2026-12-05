@@ -74,6 +74,15 @@ v1 scripts (`scenarios/*.md`) keep working without migration: `validate`, `statu
 | `daihon migrate [--dry-run]` | Create a v2 script from a v1 one (v1 files are kept) |
 | `daihon tui` | Browse the script and progress; record `[manual]` checks (v1 and v2) |
 | `daihon init-integration <agy\|codex\|claude> [--no-rules]` | Install the skill and always-on rule for coding agents (no lifecycle hooks) |
+| `daihon build-info [--json]` | The commit and source hash the binary was built from, compared with the source now (see "Build information"; `DAIHON_BUILD_SOURCE` points it at another folder) |
+
+## Build information
+
+`daihon build-info [--json]` prints the commit the binary was built from (unknown without git), the source folder it was built from (the whole repository, with `daihon-core` in it), the source hash then, the source hash now, and whether the source now is the same, different or cannot be compared (the text output is in Japanese). It has the same shape as `kantoku build-info`, so Kantoku's fix loop can tell a stale binary before its verdict.
+
+- `--json` prints one object with exactly `name` (`daihon`), `version` (the same as `daihon --version`, which stays one line `daihon <version>`), `commit` (40 hex digits or `null`), `source`, `source_hash` (`sha256:` and 64 hex digits), `source_hash_now` (same form or `null`) and `source_check` (`same` / `different` / `unknown`); the exit code is 0.
+- The source hash covers the path (relative to the source folder) and the contents of every file in the source folder except `.git`, `target/` and what git ignores (outside git: every file except `.git` and `target/`), `.rs` or not — never file times or permissions — so a merge, a branch switch or a stash that only changes times keeps it `same`. Every rebuild puts the hash of the source it was built from into the binary, also when only non-`.rs` files changed.
+- `DAIHON_BUILD_SOURCE=<folder>` makes `daihon build-info` compare that folder as the source now; `source` shows it. When the folder does not exist, `source_check` is `unknown`, `source_hash_now` is `null` and the exit code stays 0.
 
 ## The lock held while writing state files
 

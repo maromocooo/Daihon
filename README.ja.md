@@ -72,6 +72,15 @@ v1 の台本（`scenarios/*.md`）は移さなくてもそのまま使えます�
 | `daihon migrate [--dry-run]` | v1 の台本から v2 の台本を作る（v1 のファイルは残す） |
 | `daihon tui` | 台本と進み具合を見て、`[manual]` のチェックを記録する（v1・v2） |
 | `daihon init-integration <agy\|codex\|claude> [--no-rules]` | 作業エージェント向けのスキルと常時ルールを入れる（ライフサイクルのフックは入れない） |
+| `daihon build-info [--json]` | 実行ファイルを作ったときの commit とソースのハッシュを出し、いまのソースと比べる（下の「ビルドの情報」。`DAIHON_BUILD_SOURCE` で比べる場所を差し替えられる） |
+
+## ビルドの情報
+
+`daihon build-info [--json]` は、実行ファイルを作ったときの commit（git が無ければ分からないと出す）、作ったときのソースの場所（`daihon-core` を含むリポジトリ全体）、作ったときのソースのハッシュ、いまのソースのハッシュ、いまのソースと同じか（同じ／違う／比べられない）を出します。`kantoku build-info` と同じ形なので、Kantoku の修正ループが判定の前に、実行ファイルが古くないかを確かめられます。
+
+- `--json` では、キーがちょうど `name`（`daihon`）・`version`（`daihon --version` の版と同じ。`--version` は今までどおり `daihon <版>` の 1 行）・`commit`（40 桁の 16 進数か `null`）・`source`・`source_hash`（`sha256:` と 64 桁の 16 進数）・`source_hash_now`（同じ形か `null`）・`source_check`（`same`・`different`・`unknown`）の 1 つのオブジェクトを出します。終了コードは 0 です。
+- ソースのハッシュは、ソースの場所の中のファイルのうち、`.git` と `target/` と git が無視するものを除いた全部（`.rs` 以外も。git の管理下にないときは `.git` と `target/` を除いた全部）の、場所（ソースの場所からの相対）と中身から作ります。ファイルの時刻と権限は入らないので、merge・ブランチの切り替え・stash で時刻だけが変わっても `same` のままです。作り直すたびに、そのときのソースのハッシュが実行ファイルに入ります（`.rs` 以外のファイルだけが変わったときも）。
+- 環境変数 `DAIHON_BUILD_SOURCE` に場所を渡すと、`daihon build-info` はそこをいまのソースとして比べ、`source` にもその場所が出ます。その場所が無いときは `source_check` が `unknown`、`source_hash_now` が `null` で、終了コードは 0 のままです。
 
 ## 状態のファイルを書く瞬間のロック
 
