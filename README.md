@@ -30,7 +30,7 @@ The format itself is specified in [docs/scenario-format.md](docs/scenario-format
 
 ## Install
 
-Requires Rust / Cargo (`rustc 1.85+`, edition 2024):
+Requires Rust / Cargo 1.89 or later (`rust-version = "1.89"`, edition 2024):
 
 ```bash
 git clone git@github.com:maromocooo/Daihon.git
