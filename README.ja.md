@@ -30,6 +30,8 @@ Daihon がするのはそれだけです。[Gekidan](https://github.com/maromoco
 
 ## インストール
 
+Rust / Cargo の 1.89 以上が要ります（`rust-version = "1.89"`、edition 2024）。
+
 ```bash
 git clone git@github.com:maromocooo/Daihon.git
 cd Daihon
