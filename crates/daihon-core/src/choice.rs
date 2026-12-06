@@ -2,7 +2,8 @@
 //!
 //! - 先行調査（条件つき可・不可・期限切れ）の選択肢: 定義の `## 不可のとき` の各項目、期限切れなら「期限を延ばす」、
 //!   いつも「Sakka と相談する」。条件つき可の「可に上げる」はここでは扱わない（記録の口の `spike-go`）。
-//! - 詰まりの知らせ（未仕分けの `kind: stuck` の発見）の選択肢: 発見の案（`suggestion`）と「Sakka と相談する」。
+//! - 詰まりの知らせ（未仕分けの `kind: stuck` の発見）の選択肢: 発見の案（`suggestion`）、発見が持つ選択肢
+//!   （定義していないキー `choices`。[`CHOICES_KEY`]）、「Sakka と相談する」。
 //!
 //! 選ぶと、選んだ選択肢の文と元の先行調査（または発見）の id を持つ発見（`from: human`）が 1 件置かれる（[`choice_finding`]）。
 //! 台本の中身は変えない。次の Sakka の回がその発見を拾って台本に書く。同じ先行調査の同じ結果、または同じ発見に、
@@ -22,6 +23,10 @@ pub const CONSULT_LABEL: &str = "Sakka と相談する";
 pub const EXTEND_LABEL: &str = "期限を延ばす";
 /// 先行調査の定義の、不可のときの続け方の節。
 pub const IF_NOGO_SECTION: &str = "不可のとき";
+/// 発見が持つ、判断のカードに足す選択肢のキー（定義していないキー）。値は
+/// `[{"label": "<ボタンの文>", "hint": "<選ぶとどうなるかの 1 行>", "suggestion": "<選んだあとにすること（省略可）>"}]`。
+/// 置いた道具（Kantoku など）が、選んだ発見（`choice` が `label`、`answers` が元の発見）を読み返して続ける。
+pub const CHOICES_KEY: &str = "choices";
 
 /// 選択肢の種類（ボタンの `data-pick`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +66,8 @@ pub struct Choice {
     pub label: String,
     /// 選ぶとどうなるかの 1 行。
     pub hint: String,
+    /// 選んだことを表す発見の `suggestion`（選んだあとにすること）。`None` なら選択肢の種類から決める。
+    pub suggestion: Option<String>,
 }
 
 /// 何の判断に答えるか。
@@ -102,6 +109,7 @@ pub fn spike_choices(script: &Script, id: &str, overdue: bool) -> Vec<Choice> {
             pick: Pick::Option,
             label,
             hint: "この続け方に決めて、次の Sakka の回で台本に書いてもらう（台本はまだ変わらない）".into(),
+            suggestion: None,
         })
         .collect();
     if overdue {
@@ -109,12 +117,14 @@ pub fn spike_choices(script: &Script, id: &str, overdue: bool) -> Vec<Choice> {
             pick: Pick::Extend,
             label: EXTEND_LABEL.into(),
             hint: "調べ続けると決めて、新しい期限を次の Sakka の回で決めてもらう".into(),
+            suggestion: None,
         });
     }
     out.push(Choice {
         pick: Pick::Consult,
         label: CONSULT_LABEL.into(),
         hint: "ここでは決めず、次の Sakka の回で相談する（相談の打ち方は「くわしく」の中）".into(),
+        suggestion: None,
     });
     out
 }
@@ -127,14 +137,40 @@ pub fn finding_choices(f: &Finding) -> Vec<Choice> {
             pick: Pick::Option,
             label: s.to_string(),
             hint: "この案で進めると決めて、次の Sakka の回で台本に書いてもらう（台本はまだ変わらない）".into(),
+            suggestion: None,
         });
+    }
+    for c in declared_choices(f) {
+        if !out.iter().any(|o| o.label == c.label) {
+            out.push(c);
+        }
     }
     out.push(Choice {
         pick: Pick::Consult,
         label: CONSULT_LABEL.into(),
         hint: "ここでは決めず、次の Sakka の回で相談する（相談の打ち方は「くわしく」の中）".into(),
+        suggestion: None,
     });
     out
+}
+
+/// 発見が持つ選択肢（[`CHOICES_KEY`]）。文が空のもの・形の合わないものは除く。
+pub fn declared_choices(f: &Finding) -> Vec<Choice> {
+    let Some(list) = f.extra.get(CHOICES_KEY).and_then(|v| v.as_array()) else { return Vec::new() };
+    let text = |v: &serde_json::Value, k: &str| {
+        v.get(k).and_then(|x| x.as_str()).map(str::trim).filter(|x| !x.is_empty()).map(str::to_string)
+    };
+    list.iter()
+        .filter_map(|v| {
+            let label = text(v, "label")?;
+            Some(Choice {
+                pick: Pick::Option,
+                hint: text(v, "hint").unwrap_or_else(|| "この選択肢で進める".into()),
+                suggestion: text(v, "suggestion"),
+                label,
+            })
+        })
+        .collect()
 }
 
 /// 答えに使える選択肢（台本に今ある判断のものだけ）。
@@ -229,12 +265,57 @@ pub fn choice_finding(script: &Script, target: &ChoiceTarget, pick: Pick, choice
                 _ => format!("詰まりの知らせ {fid} の判断: {}", picked.label),
             };
             f.detail = Some(format!("元の知らせ: {}。ページの判断のカードで「{}」を選んだ", orig.summary, picked.label));
-            f.suggestion = Some(match pick {
-                Pick::Consult => format!("オーナーと相談して続け方を決める（sakka consult --finding {fid}）"),
+            f.suggestion = Some(match (pick, &picked.suggestion) {
+                (Pick::Consult, _) => format!("オーナーと相談して続け方を決める（sakka consult --finding {fid}）"),
+                (_, Some(s)) => s.clone(),
                 _ => format!("選んだ案「{}」を台本に書く", picked.label),
             });
         }
     }
     f.extra = extra;
     Ok(f)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stuck(extra: serde_json::Value) -> Finding {
+        Finding {
+            daihon: 2,
+            id: "f-1".into(),
+            at: "2026-12-06T00:00:00+09:00".into(),
+            from: FindingFrom::Watcher,
+            kind: "stuck".into(),
+            summary: "止まっている".into(),
+            detail: None,
+            suggestion: Some("案".into()),
+            scenario: Some("s".into()),
+            check: None,
+            spike: None,
+            persona: None,
+            rehearsal: None,
+            extra: serde_json::from_value(extra).unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_finding_can_offer_its_own_choices() {
+        let f = stuck(serde_json::json!({
+            "choices": [
+                {"label": "修正ループの順番待ちに戻す", "hint": "順番待ちに戻る", "suggestion": "Kantoku が順番待ちに戻す"},
+                {"label": "  ", "hint": "空は除く"},
+                {"hint": "文が無いものは除く"},
+                {"label": "案", "hint": "案と同じ文は重ねない"}
+            ]
+        }));
+        let c = finding_choices(&f);
+        let labels: Vec<&str> = c.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, vec!["案", "修正ループの順番待ちに戻す", CONSULT_LABEL]);
+        assert_eq!(c[1].pick, Pick::Option);
+        assert_eq!(c[1].hint, "順番待ちに戻る");
+        assert_eq!(c[1].suggestion.as_deref(), Some("Kantoku が順番待ちに戻す"));
+        // 持っていなければ今までどおり。
+        assert_eq!(finding_choices(&stuck(serde_json::json!({}))).len(), 2);
+    }
 }
