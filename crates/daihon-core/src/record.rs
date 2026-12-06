@@ -447,7 +447,13 @@ impl Project {
                 if !is_rfc3339(&at) {
                     return Err(invalid(format!("入った日時 `{at}` が RFC 3339 ではありません")));
                 }
-                q.entries.push(FixQueueEntry { scenario: scenario.to_string(), checks: checks.clone(), at: at.clone(), extra: Map::new() });
+                q.entries.push(FixQueueEntry {
+                    scenario: scenario.to_string(),
+                    checks: checks.clone(),
+                    at: at.clone(),
+                    reason: crate::fix_queue::FixReason::Failing,
+                    extra: Map::new(),
+                });
                 Enqueued::Added { scenario: scenario.to_string(), checks, at }
             }
         };
@@ -455,8 +461,62 @@ impl Project {
         Ok(outcome)
     }
 
-    /// 修正ループの順番待ちから、もう有効でない件（入れたチェックがどれも落ちていない、
-    /// 見送った、一覧にない）を落とす（Kantoku だけが使う）。中身が変わったときだけ書く。
+    /// シナリオを「作る」（`reason` が `build`）として修正ループの順番待ちに入れる（Kantoku だけが使う）。
+    /// 落ちたチェックが無くても入り、作り終わる（通った・人の確認待ち）か外すまで残る。
+    /// 見送ったシナリオ・一覧に無いシナリオ・もう作り終わったシナリオは入れない。
+    /// もう入っているシナリオは 2 度入らない（理由も日時もそのまま。`Already` を返す）。
+    /// ほかの入れられる条件（詳細・依存・ペルソナの承認など）は呼ぶ側で確かめる。
+    pub fn enqueue_build(&mut self, scenario: &str, at: Option<String>) -> CoreResult<crate::fix_queue::Enqueued> {
+        use crate::fix_queue::{Enqueued, FixQueueEntry, FixReason, build_unfinished, pruned};
+        self.require_v2("修正ループの順番待ち")?;
+        self.require_root()?;
+        self.active_entry(scenario)?;
+        let mut q = pruned(&self.script);
+        if let Some(e) = q.entries.iter().find(|e| e.scenario == scenario) {
+            return Ok(Enqueued::Already {
+                scenario: scenario.to_string(),
+                checks: e.checks.clone(),
+                at: e.at.clone(),
+                added_checks: Vec::new(),
+            });
+        }
+        let report = crate::derive::status_report(&self.script);
+        if let Some(v) = report.scenario(scenario)
+            && !build_unfinished(v.status)
+        {
+            return Err(invalid(format!("`{scenario}` はもう作り終わっています（{}）", v.status.label())));
+        }
+        let at = at.unwrap_or_else(now_rfc3339);
+        if !is_rfc3339(&at) {
+            return Err(invalid(format!("入った日時 `{at}` が RFC 3339 ではありません")));
+        }
+        q.entries.push(FixQueueEntry {
+            scenario: scenario.to_string(),
+            checks: Vec::new(),
+            at: at.clone(),
+            reason: FixReason::Build,
+            extra: Map::new(),
+        });
+        self.write_fix_queue(q)?;
+        Ok(Enqueued::Added { scenario: scenario.to_string(), checks: Vec::new(), at })
+    }
+
+    /// シナリオを修正ループの順番待ちから外す（理由によらない。Kantoku だけが使う）。
+    /// 入っていなければ（もう有効でない件も含む）エラー。外したあと、もう有効でない件も落とす。
+    pub fn dequeue_fix(&mut self, scenario: &str) -> CoreResult<()> {
+        self.require_v2("修正ループの順番待ち")?;
+        self.require_root()?;
+        let mut q = crate::fix_queue::pruned(&self.script);
+        let before = q.entries.len();
+        q.entries.retain(|e| e.scenario != scenario);
+        if q.entries.len() == before {
+            return Err(invalid(format!("`{scenario}` は修正ループの順番待ちに入っていません")));
+        }
+        self.write_fix_queue(q)
+    }
+
+    /// 修正ループの順番待ちから、もう有効でない件（`failing` は入れたチェックがどれも落ちていない、
+    /// `build` は通った・人の確認待ち、どちらも見送った、一覧にない）を落とす（Kantoku だけが使う）。中身が変わったときだけ書く。
     /// 戻り値は順番待ちから消えたシナリオ。
     pub fn prune_fix_queue(&mut self) -> CoreResult<Vec<String>> {
         if self.script.version != Version::V2 || self.root.as_os_str().is_empty() {

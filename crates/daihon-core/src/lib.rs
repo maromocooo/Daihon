@@ -4,7 +4,7 @@
 //! - 形式チェック: [`Report`]・[`RULES`]（規則コードと重さの表）
 //! - 状態の導出: [`status_report`]
 //! - 状態の読み書き: [`Project::record_check`] など（`record` モジュール）
-//! - 修正ループの順番待ち（`state/fix-queue.json`）: [`fix_queue`]・[`Project::enqueue_fix`]
+//! - 修正ループの順番待ち（`state/fix-queue.json`）: [`fix_queue`]・[`Project::enqueue_fix`]・[`Project::enqueue_build`]・[`Project::dequeue_fix`]
 //! - 相手ごとの見せ方: [`worker_context`]・[`yakusha_context`]
 //! - 差分: [`diff`]。git の過去の時点の台本は [`git_source_at`]・[`Project::at_git_rev`]、比べる相手がないときは [`Project::empty_v2`]
 //! - ブラウザで見る 1 枚のページ: [`build_page`]・[`render_page`]・[`page_from_root`]（`daihon view` と Kantoku のアプリが使う）。
@@ -46,7 +46,7 @@ pub use derive::{
     status_report, status_report_at, untriaged_findings,
 };
 pub use diff::{DiffEntry, DiffKind, diff, render_diff};
-pub use fix_queue::{Enqueued, FixQueue, FixQueueEntry, QueuedCheck, QueuedScenario, failure_reason, fix_queue};
+pub use fix_queue::{Enqueued, FixQueue, FixQueueEntry, FixReason, QueuedCheck, QueuedScenario, failure_reason, fix_queue};
 pub use git::git_source_at;
 pub use page::{Base, DEFAULT_SINCE, PageMeta, PageOptions, RECORD_PATH, build_page, page_from_root, render_page};
 pub use issue::{Issue, RULES, Report, Rule, Severity};
