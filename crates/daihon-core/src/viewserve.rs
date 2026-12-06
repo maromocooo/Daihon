@@ -814,6 +814,44 @@ mod tests {
     }
 
     #[test]
+    fn a_choice_the_finding_offers_is_a_button_and_can_be_picked() {
+        let dir = sample();
+        let root = dir.path();
+        // 写した先の発見に、判断のカードに足す選択肢（`choices`）を持たせる。
+        let file = root.join("daihon/state/findings").join(format!("{STUCK}.json"));
+        let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        v["choices"] = serde_json::json!([{
+            "label": "修正ループの順番待ちに戻す",
+            "hint": "このシナリオを修正ループの順番待ちに戻す（台本は変わらない）",
+            "suggestion": "Kantoku が順番待ちに戻す"
+        }]);
+        std::fs::write(&file, serde_json::to_string_pretty(&v).unwrap()).unwrap();
+        let opts = ServeOptions::new("tok".into());
+        let t = todo(&page(root, &opts));
+        assert!(
+            t.contains(&format!(
+                "data-finding=\"{STUCK}\" data-pick=\"option\" data-choice=\"修正ループの順番待ちに戻す\"><span class=\"choice-label\">修正ループの順番待ちに戻す</span><span class=\"choice-hint\">このシナリオを修正ループの順番待ちに戻す（台本は変わらない）</span>"
+            )),
+            "{t}"
+        );
+        let content = snapshot(&root.join("daihon/scenarios"));
+        let before = findings(root);
+        let (code, v) = post(
+            root,
+            &opts,
+            &[("token", "tok"), ("do", "choose"), ("finding", STUCK), ("pick", "option"), ("choice", "修正ループの順番待ちに戻す")],
+        );
+        assert_eq!(code, 200, "{v}");
+        let f = new_finding(root, &before);
+        assert_eq!(f["from"], "human");
+        assert_eq!(f["choice"], "修正ループの順番待ちに戻す");
+        assert_eq!(f["answers"], STUCK);
+        assert_eq!(f["suggestion"], "Kantoku が順番待ちに戻す");
+        assert_eq!(snapshot(&root.join("daihon/scenarios")), content);
+        assert!(!todo(&page(root, &opts)).contains(STUCK), "選んだ詰まりの知らせはもう出ない");
+    }
+
+    #[test]
     fn consulting_on_a_spike_keeps_the_spike_and_validates() {
         let dir = sample();
         let root = dir.path();
