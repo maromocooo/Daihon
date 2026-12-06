@@ -610,3 +610,58 @@ fn spike_subline_errors_on_auto_checks_and_unknown_spikes_and_is_not_hashed() {
     assert!(spike_errors.iter().any(|i| i.message.contains("s1-c2") && i.message.contains("自動")));
     assert!(spike_errors.iter().any(|i| i.message.contains("s2-c2") && i.message.contains("no-such-spike")));
 }
+
+#[test]
+fn fix_queue_build_entries_stay_until_built_and_old_files_read_as_failing() {
+    use daihon_core::{Enqueued, FixReason, fix_queue};
+    let (tmp, mut p) = temp_v2();
+    let qpath = tmp.path().join("daihon/state/fix-queue.json");
+
+    // 作るの項目は、落ちたチェックが無くても入り、数えられる。
+    let first = p.enqueue_build("session-start", Some("2026-12-06T10:00:00+09:00".into())).unwrap();
+    assert!(matches!(first, Enqueued::Added { .. }), "{first:?}");
+    let again = p.enqueue_build("session-start", Some("2026-12-06T11:00:00+09:00".into())).unwrap();
+    assert!(matches!(&again, Enqueued::Already { at, .. } if at == "2026-12-06T10:00:00+09:00"), "{again:?}");
+    let text = std::fs::read_to_string(&qpath).unwrap();
+    assert!(text.contains("\"reason\": \"build\""), "{text}");
+
+    let reread = Project::open(tmp.path()).unwrap();
+    assert_eq!(reread.report.errors(), 0, "{:#?}", reread.report.issues);
+    let q = fix_queue(&reread.script);
+    assert_eq!(q.len(), 1);
+    assert_eq!(q[0].reason, FixReason::Build);
+    assert!(q[0].checks.is_empty());
+    let html = daihon_core::render_page(&reread.script, daihon_core::Base::Script(&reread.script), &daihon_core::PageMeta::new("HEAD", "x"));
+    assert!(html.contains("修正ループの順番待ち <b>1</b> 件"));
+
+    // 見張りのあとの片づけでも消えない。
+    assert!(p.prune_fix_queue().unwrap().is_empty());
+    assert!(qpath.exists());
+
+    // 外す口で外せる。入っていなければエラー。
+    p.dequeue_fix("session-start").unwrap();
+    assert!(!qpath.exists());
+    assert!(p.dequeue_fix("session-start").is_err());
+
+    // 作り終わったシナリオ・見送ったシナリオは入らない。作り終わると外れる。
+    assert!(p.enqueue_build("done-notify", None).is_err());
+    assert!(p.enqueue_build("cloud-sync", None).is_err());
+    std::fs::write(
+        &qpath,
+        r#"{"daihon":2,"entries":[{"scenario":"done-notify","checks":[],"at":"2026-12-06T10:00:00+09:00","reason":"build"},{"scenario":"session-handoff","checks":["s2-c1"],"at":"2026-12-06T10:00:00+09:00"}]}"#,
+    )
+    .unwrap();
+    let mut p = Project::open(tmp.path()).unwrap();
+    assert_eq!(p.report.errors(), 0, "{:#?}", p.report.issues);
+    let q = fix_queue(&p.script);
+    // reason の無い項目は failing として読む。
+    assert!(q.iter().all(|e| e.scenario != "done-notify"), "{q:?}");
+    if let Some(h) = q.iter().find(|e| e.scenario == "session-handoff") {
+        assert_eq!(h.reason, FixReason::Failing);
+    }
+    assert!(p.prune_fix_queue().unwrap().contains(&"done-notify".to_string()));
+    if qpath.exists() {
+        let text = std::fs::read_to_string(&qpath).unwrap();
+        assert!(!text.contains("reason"), "{text}");
+    }
+}
