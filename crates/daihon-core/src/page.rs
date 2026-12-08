@@ -1262,6 +1262,11 @@ fn check_why(c: &CheckView) -> String {
             }
         }
         (CheckStatus::Pending, _) => "まだ確かめていない".into(),
+        (CheckStatus::Stale, Some(r)) if !c.changed_originals.is_empty() => format!(
+            "原本の場所のファイルが変わったので確かめ直す（変わったファイル: {}。前の記録: {}）",
+            escape_html(&c.changed_originals.join("、")),
+            record_basis(r)
+        ),
         (CheckStatus::Stale, Some(r)) => format!("定義が変わったので確かめ直す（前の記録: {}）", record_basis(r)),
         (CheckStatus::Stale, None) => "定義が変わったので確かめ直す".into(),
         (CheckStatus::Failed, Some(r)) => {

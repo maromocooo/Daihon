@@ -97,6 +97,10 @@ pub struct Script {
     /// 再実行用スクリプト（ルートからの相対パス → 見出し行）。
     #[serde(skip)]
     pub scripts: BTreeMap<String, crate::v2::ScriptHeader>,
+    /// 原本の場所の今のファイル（ファイルシステムから読んだときだけ。記録の「通った」が
+    /// 原本の場所の変わる前のものかを見るのに使う。[`crate::originals`]）。
+    #[serde(skip)]
+    pub originals_now: Option<crate::originals::OriginalsNow>,
 }
 
 impl Script {
