@@ -115,6 +115,13 @@ pub fn render_status(r: &StatusReport) -> String {
         if !v.stale_checks.is_empty() {
             facts.push(format!("検証待ち（定義が変わった）: {}", v.stale_checks.join(", ")));
         }
+        if !v.originals_stale.is_empty() {
+            facts.push(format!(
+                "検証待ち（原本の場所のファイルが変わった: {}）: {}",
+                v.changed_originals.join(", "),
+                v.originals_stale.join(", ")
+            ));
+        }
         if !v.risk.is_empty() {
             facts.push(format!("リスク: {}", v.risk.join(", ")));
         }

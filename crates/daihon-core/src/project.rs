@@ -80,7 +80,17 @@ impl Project {
         if p.script.version == Version::V1 {
             p.report = v1_report(&src, Some(root), &p.script.dir, p.report.issues);
         }
+        p.refresh_originals();
         Ok(p)
+    }
+
+    /// 原本の場所の今のファイルを読み直す（記録に出てくる原本の場所だけ。[`crate::originals`]）。
+    /// ルートのない読み込み（git の過去の時点など）では何もしない。
+    pub fn refresh_originals(&mut self) {
+        if self.root.as_os_str().is_empty() {
+            return;
+        }
+        self.script.originals_now = Some(crate::originals::OriginalsNow::scan_for_state(&self.root, &self.script.state));
     }
 
     /// 任意の読み出し元から読む（git の過去の時点など）。`root` は空になる。
@@ -131,6 +141,7 @@ impl Project {
             state,
             files,
             scripts: Default::default(),
+            originals_now: None,
         };
         let report = v1_report(src, None, dir, issues);
         Project { root: PathBuf::new(), config: cfg.clone(), script, report }
@@ -196,6 +207,7 @@ impl Project {
             p
         };
         *self = fresh;
+        self.refresh_originals();
         Ok(())
     }
 

@@ -187,7 +187,9 @@ impl Project {
         }
         let mut st = self.scenario_state(scenario);
         let ce = st.checks.entry(check.to_string()).or_default();
-        if let Some(old) = ce.result.take() {
+        if let Some(mut old) = ce.result.take() {
+            // 原本の場所の指紋は今の記録でだけ使う（以前の記録には残さない）。
+            old.evidence.extra.remove(crate::originals::EVIDENCE_KEY);
             ce.history.push(old);
             let overflow = ce.history.len().saturating_sub(HISTORY_LIMIT);
             ce.history.drain(..overflow);

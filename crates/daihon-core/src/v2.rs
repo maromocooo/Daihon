@@ -154,6 +154,7 @@ pub(crate) fn load(src: &dyn ScriptSource, dir: &str, cfg: &CoreConfig) -> Loade
             state,
             files,
             scripts,
+            originals_now: None,
         },
         issues,
     }

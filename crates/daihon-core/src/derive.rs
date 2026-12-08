@@ -184,6 +184,10 @@ pub struct CheckView {
     /// 補助行 `spike:` でつながった先行調査（このチェックを人が通せば残りの条件が満たされる）。
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub spikes: Vec<String>,
+    /// 記録は「通った」だが、記録のときから変わった原本の場所のファイル（ルートからの相対パス）。
+    /// 空でなければ状態は検証待ち（[`CheckStatus::Stale`]）になる（[`crate::originals`]）。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub changed_originals: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -229,7 +233,12 @@ pub struct ScenarioView {
     pub counts: Counts,
     /// 通過したチェックを、根拠（by）ごとに数えたもの。
     pub passed_by: BTreeMap<By, usize>,
+    /// 定義が変わって検証待ちになったチェック。
     pub stale_checks: Vec<String>,
+    /// 原本の場所のファイルが変わって検証待ちになったチェック（[`crate::originals`]）。
+    pub originals_stale: Vec<String>,
+    /// `originals_stale` の理由になった、変わった原本の場所のファイル（出てきた順・重なりなし）。
+    pub changed_originals: Vec<String>,
     pub foundation_pending: Vec<String>,
     pub blocked_by: Vec<Dependency>,
     pub risk: Vec<String>,
@@ -438,6 +447,8 @@ fn base_view(script: &Script, e: &ScenarioEntry) -> ScenarioView {
         counts: Counts::default(),
         passed_by: BTreeMap::new(),
         stale_checks: Vec::new(),
+        originals_stale: Vec::new(),
+        changed_originals: Vec::new(),
         foundation_pending: Vec::new(),
         blocked_by: Vec::new(),
         risk: e.risk.clone(),
@@ -473,6 +484,12 @@ fn base_view(script: &Script, e: &ScenarioEntry) -> ScenarioView {
             let entry = st.and_then(|s| s.checks.get(&c.id));
             let record = entry.and_then(|x| x.result.as_ref());
             let status = check_status(c, record);
+            // 原本の場所のファイルが記録のときから変わった「通った」は、検証待ちとして見せる。
+            let changed_originals = match (status, record, script.originals_now.as_ref()) {
+                (CheckStatus::Passed, Some(r), Some(now)) => now.changed_for(r),
+                _ => Vec::new(),
+            };
+            let status = if changed_originals.is_empty() { status } else { CheckStatus::Stale };
             view.counts.total += 1;
             match status {
                 CheckStatus::Passed => {
@@ -483,6 +500,15 @@ fn base_view(script: &Script, e: &ScenarioEntry) -> ScenarioView {
                 }
                 CheckStatus::Failed => view.counts.failed += 1,
                 CheckStatus::Pending => view.counts.pending += 1,
+                CheckStatus::Stale if !changed_originals.is_empty() => {
+                    view.counts.stale += 1;
+                    view.originals_stale.push(c.id.clone());
+                    for f in &changed_originals {
+                        if !view.changed_originals.contains(f) {
+                            view.changed_originals.push(f.clone());
+                        }
+                    }
+                }
                 CheckStatus::Stale => {
                     view.counts.stale += 1;
                     view.stale_checks.push(c.id.clone());
@@ -509,6 +535,7 @@ fn base_view(script: &Script, e: &ScenarioEntry) -> ScenarioView {
                 history: entry.map(|x| x.history.clone()).unwrap_or_default(),
                 foundation_confirmed,
                 spikes: c.spikes.clone(),
+                changed_originals,
             });
         }
         inputs.push(input);
