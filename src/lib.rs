@@ -1,3 +1,4 @@
+pub mod approve_commit;
 pub mod config;
 pub mod integrations;
 pub mod moved;

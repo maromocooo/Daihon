@@ -92,6 +92,19 @@ v1 の台本（`scenarios/*.md`）は移さなくてもそのまま使えます�
 
 人の記録（人の確認・ペルソナの承認）を付けた時点で、同じリポジトリで Kantoku の見張りか修正ループが動いていたら、git の管理フォルダの `daihon/agent-time-records.jsonl` に控え、`daihon view` の「前回見たときからの変更」でその記録に印を付けます（見張りは `.kantoku/watch/watch.lock`、修正ループは `.kantoku/fix/running.lock` をつかんでいるかで見分けます）。
 
+## 承認をその場で commit する
+
+デーモンだけが回すプロジェクトでは、`.daihon.toml` に次を書くと、承認を書いたその場で、承認した人の機械で承認の記録が commit されます。
+
+```toml
+[commit]
+approvals = true
+```
+
+このとき `daihon approve persona <id>` は、承認を記録したあと、台本の `state/approvals.json` だけを（まだ git に無い最初の承認でも）、いま checkout されているブランチに、その機械の git の名義で commit します。題名に `daihon approve persona <id>` が入り、push はしません。出力に commit の id と承認の記録のパスが出ます。index に積んであるほかのファイルや commit していないほかの変更はそのまま残ります（一時的な index で commit を作り、ブランチを進めたあとで、使う人の index の承認の記録の行だけをそろえます）。commit のフックは走りません。
+
+設定が無い（既定）・`false`・真偽値でない値のときは commit せず、ほかのコマンドも今までどおり動きます。commit しない・できないとき（設定が無効、git のリポジトリの中でない、承認の記録が `.gitignore` に当たる、HEAD がブランチを指していない、git の名義が無くて commit に失敗した、Kantoku の修正ループが回っている。修正ループは、`.kantoku/auto-fix-running.json` の `pid` のプロセスが動いているか、`.kantoku/fix/running.lock` をほかのプロセスが握っているかで見分け、`pid` のプロセスが動いていない古い印は回していないとみなす）は、承認を今までどおり記録して終了コード 0 で終わり、commit しなかった理由と、自分で commit するコマンド（`git add -- <パス> && git commit -m "daihon approve persona <id>" -- <パス>`）を出します。commit に失敗しても、index と作業中のフォルダは元のままです。エージェントの目印（`DAIHON_AGENT`）があるときは今までどおり断り、承認の記録も git も変えません。
+
 ## 移ったコマンド
 
 以前の Daihon は、登録・見張り・修正ループ・通知もしていました。これらは Sakka と Kantoku に移りました。古い名前は今も受け付け、代わりのコマンドを案内します。
