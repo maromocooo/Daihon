@@ -92,6 +92,19 @@ To take the same lock from another tool, take an exclusive `flock` on the same f
 
 When a human record (a manual check result or a persona approval) is made while Kantoku's watch or fix loop is running in the same repository, it is noted in `daihon/agent-time-records.jsonl` inside the git directory, and `daihon view` marks that record in "changes since you last looked" (a running watch holds `.kantoku/watch/watch.lock`; a running fix loop holds `.kantoku/fix/running.lock`).
 
+## Committing approvals right away
+
+A project that is run only by the daemon may set this in `.daihon.toml`, so that the approval file is committed on the approver's machine as soon as it is written:
+
+```toml
+[commit]
+approvals = true
+```
+
+With it, `daihon approve persona <id>` records the approval and then commits only the script's `state/approvals.json` (also the first time, when git does not know the file yet) to the branch checked out now, under the git identity of that machine. The subject contains `daihon approve persona <id>`; nothing is pushed. The output shows the commit id and the path of the approval file. Other files in the index and other uncommitted changes stay as they are: the commit is made through a temporary index, and only the approval file's entry in your index is updated after the branch has moved. Commit hooks are not run.
+
+When the setting is absent (the default), `false` or not a boolean, nothing is committed and every other command works as before. When it does not or cannot commit (setting off, not inside a git repository, the approval file is matched by `.gitignore`, HEAD does not point at a branch, the commit failed because git has no identity, or a Kantoku fix loop is running: `.kantoku/auto-fix-running.json` names a live `pid`, or another process holds `.kantoku/fix/running.lock`; a mark whose `pid` is gone counts as not running), the approval is still recorded, the exit code is 0, and it prints why it did not commit together with a command to commit it yourself (`git add -- <path> && git commit -m "daihon approve persona <id>" -- <path>`). A failed attempt leaves your index and working tree as they were. With the agent mark (`DAIHON_AGENT`) it still refuses and changes neither the approval file nor git.
+
 ## Commands that moved
 
 Older versions of Daihon also registered scenarios, watched, ran fix loops and sent notifications. Those moved; the old names still run and print the replacement:

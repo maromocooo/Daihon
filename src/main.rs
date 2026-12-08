@@ -613,6 +613,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 project.reload()?;
                 project.approve_persona(&id, &by, None)?;
                 println!("ペルソナ `{id}` を承認しました（中身が変わったら未承認に戻ります）");
+                // 設定で有効なら、承認の記録だけをその場で commit する（できなくても承認は失敗にしない）
+                let rel = format!("{}/approvals.json", project.script.state_dir());
+                let outcome = daihon::approve_commit::commit_approval(&root, &rel, &id);
+                println!("{}", outcome.message(&rel));
                 Ok(ExitCode::SUCCESS)
             }
         },
