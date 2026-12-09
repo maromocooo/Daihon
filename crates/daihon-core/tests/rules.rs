@@ -8,7 +8,7 @@ const SPEC: &str = "---\ndaihon: 2\nproject: demo\n---\n\n## 目的\n見本。\n
 const PERSONA: &str = "---\nid: p\nname: 人\n---\n\n## 人物像\nだれか。\n\n## 目的\nなにか。\n\n## 前提知識\n- 少し\n";
 const LIST: &str = "# 一覧\n\n## シナリオ\n\n### 基本\n- `a` [P0] @p: A をする\n- `b` [P1] @p: B をする\n  - risk: os-permission\n  - after: spike:s, a\n\n## 見送り\n- `z`: Z をする\n  - reason: 要らない\n";
 const DETAIL_A: &str = "---\nid: a\n---\n\n## 概要\nA の目的。\n\n## 要件\n- r1: A ができる\n\n## ステップ\n\n### Step 1: やる\n- [auto] c1: `a run` を実行する → `ok` と出る\n  - covers: r1\n";
-const SPIKE: &str = "---\nid: s\ndeadline: 2026-12-31\n---\n\n## 問い\n権限を取れるか？\n\n## 合格条件\n- p1: 試す → 取れる\n";
+const SPIKE: &str = "---\nid: s\ndeadline: 2099-12-31\n---\n\n## 問い\n権限を取れるか？\n\n## 合格条件\n- p1: 試す → 取れる\n";
 
 fn base() -> BTreeMap<String, String> {
     [
@@ -119,7 +119,7 @@ fn detail_and_check_errors() {
 #[test]
 fn spike_and_triage_errors() {
     let s = "daihon/spikes/s.md";
-    assert_code(&[(s, Some(&replace(s, "deadline: 2026-12-31\n", "")))], "V2-SPIKE-FM");
+    assert_code(&[(s, Some(&replace(s, "deadline: 2099-12-31\n", "")))], "V2-SPIKE-FM");
     assert_code(&[(s, Some(&replace(s, "権限を取れるか？", "権限を取れるか？\nもう 1 行")))], "V2-SPIKE-SECTION");
     assert_code(&[(s, Some(&replace(s, "- p1: 試す → 取れる\n", "")))], "V2-SPIKE-SECTION");
     assert_code(&[("daihon/triage.md", Some("- 仕分けではない\n"))], "V2-TRIAGE-ROW");
