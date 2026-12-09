@@ -8,6 +8,8 @@ description = "Daihon — Scenario-driven development harness for coding agents"
 
 [workspace]
 members = [".", "crates/daihon-core"]
+# リポジトリのルートで `cargo test` を打ったときも、daihon-core のテストまで回す。
+default-members = [".", "crates/daihon-core"]
 
 [[bin]]
 name = "daihon"

@@ -790,6 +790,35 @@ mod tests {
         assert!(!t.contains("data-pick=\"extend\""));
     }
 
+    /// 見本の写しの `global-hotkey`（未決）の期限を過ぎた日付に書き換えると、「あなたがやること」に
+    /// 「期限を延ばす」が出る。見本の期限は遠い日付なので、期限切れの動きはこの書き換えた写しで確かめる。
+    #[test]
+    fn overdue_spike_card_offers_to_extend_the_deadline() {
+        let dir = sample();
+        let path = dir.path().join("daihon/spikes/global-hotkey.md");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut replaced = 0;
+        let rewritten: Vec<String> = text
+            .lines()
+            .map(|l| {
+                if l.starts_with("deadline:") {
+                    replaced += 1;
+                    "deadline: 2020-01-01".to_string()
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect();
+        assert_eq!(replaced, 1, "写しの global-hotkey.md に deadline: の行がちょうど 1 つある");
+        let rewritten = rewritten.join("\n") + "\n";
+        assert_ne!(rewritten, text, "書き換えが効いている");
+        std::fs::write(&path, rewritten).unwrap();
+        let t = todo(&page(dir.path(), &ServeOptions::new("tok".into())));
+        assert!(t.contains("data-spike=\"global-hotkey\" data-pick=\"extend\""), "{t}");
+        // 期限内の notify-permission（結果が出ている）には出ない
+        assert!(!t.contains("data-spike=\"notify-permission\" data-pick=\"extend\""), "{t}");
+    }
+
     #[test]
     fn choosing_a_finding_option_places_a_human_finding() {
         let dir = sample();

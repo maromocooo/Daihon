@@ -102,7 +102,7 @@ fn derived_statuses_match_chapter_23() {
     let spikes: Vec<(&str, SpikeStatus, bool)> = r.spikes.iter().map(|s| (s.id.as_str(), s.status, s.overdue)).collect();
     assert!(spikes.contains(&("notify-permission", SpikeStatus::Conditional, false)));
     assert!(spikes.contains(&("global-hotkey", SpikeStatus::Open, false)));
-    let later = status_report_at(&p.script, NaiveDate::from_ymd_opt(2026, 12, 10).unwrap());
+    let later = status_report_at(&p.script, NaiveDate::from_ymd_opt(2100, 1, 1).unwrap());
     assert!(later.spikes.iter().any(|s| s.id == "global-hotkey" && s.overdue));
 
     let approvals: Vec<(&str, ApprovalStatus)> = r.personas.iter().map(|p| (p.id.as_str(), p.approval)).collect();
