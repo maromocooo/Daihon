@@ -54,6 +54,7 @@ jobs:
 
       - name: Build (cargo build --workspace)
         run: |
+          set -o pipefail
           source "$RUNNER_TEMP/ci-lib.sh"
           log="$RUNNER_TEMP/build.log"
           if ! cargo build --workspace 2>&1 | tee "$log"; then
@@ -63,6 +64,7 @@ jobs:
 
       - name: Test (cargo test --workspace)
         run: |
+          set -o pipefail
           source "$RUNNER_TEMP/ci-lib.sh"
           log="$RUNNER_TEMP/test.log"
           if ! cargo test --workspace 2>&1 | tee "$log"; then
@@ -99,6 +101,7 @@ jobs:
 
       - name: Build (cargo +1.89 build --workspace)
         run: |
+          set -o pipefail
           log="$RUNNER_TEMP/msrv-build.log"
           if ! cargo +1.89 build --workspace 2>&1 | tee "$log"; then
             echo "::error title=build with Rust 1.89 failed::$(tail -n 30 "$log" | sed -e 's/%/%25/g' -e 's/\r/%0D/g' | awk 'BEGIN { ORS = "%0A" } { print }')"
