@@ -204,6 +204,7 @@ daihon validate examples/scenarios/01-rio-herdr-cross-machine.md
       approvals.json                 ペルソナの承認
       findings/<finding-id>.json     Kantoku（Yakusha を含む）から Sakka への発見
       fix-queue.json                 修正ループの順番待ち（なければ空）
+      ci-runs.json                   CI の run の記録（by: ci。なければ空。18.8）
       scripts/<scenario-id>/<check-id>.sh   初回の検証で作った再実行用スクリプト
 ```
 
@@ -265,11 +266,13 @@ v2 の `state/` の場所は常に `<台本ディレクトリ>/state/` で、設
 | `state/approvals.json` | 人だけ（`daihon approve`、または Kantoku の画面でオーナーが承認した操作） | Kantoku、Sakka | |
 | `state/findings/<id>.json` | Kantoku（Yakusha モードを含む） | Sakka | |
 | `state/fix-queue.json` | Kantoku（修正ループ） | Kantoku、`daihon view` | 空になったら消す |
+| `state/ci-runs.json` | `daihon ci record`（人、または目印 `DAIHON_AGENT` のあるエージェント） | 全員（Yakusha を除く）、`daihon ci list` | 前の記録は消さずに後ろに足す（18.8） |
 | `state/scripts/**` | Kantoku | Kantoku | |
 | `.daihon/`（実行時） | Kantoku、`daihon` コマンド | Kantoku | git に入れない |
 
 - **中身は Sakka だけが書く。** オーナーが手で直すことは妨げない（同じ形式チェックを通す）。
 - **状態は Kantoku と、人が使う `daihon check`・`daihon approve` だけが書く。** Sakka は状態を読むが書かない。
+- 例外: CI の run を根拠にした記録（`by: ci`。`daihon ci record` と `daihon check spike … --ci-run`）は、人のほか、目印 `DAIHON_AGENT` のあるエージェントも打てる（18.8）。人の確認ではないので、人の記録とは見分けがつく形で残り、人の記録の控えにも足さない。中から呼ばれた印 `GEKIDAN_INSIDE_RUN` があるときは断る。
 - **作業エージェントと Yakusha は台本ディレクトリのどのファイルも書かない。** Yakusha の結果は Kantoku が状態に記録し、発見は `state/findings/` に置く。
 - 例外: v1 からの移行（`daihon migrate`、22.3）は、人が明示的に実行したときに限り中身と状態の両方を作る。
 - 書き手は形式からは検証できない。Kantoku は「作業エージェントのブランチの差分に台本ディレクトリが含まれていたら統合しない」のように運用で守る。
@@ -831,9 +834,11 @@ Kantoku が `state/findings/` に置いた発見（18.5）を、Sakka がどう�
 | `yakusha` | ペルソナ役の通し稽古 | Kantoku | `evidence.rehearsal` |
 | `human` | 人が実機で確認した | `daihon check`（人） | なし（`actor` は `owner` を勧める） |
 | `legacy` | v1 から読み込んだ | daihon-core（v1 の読み込み）・`daihon migrate` | `evidence.source` |
+| `ci` | CI の run を読んで分かったこと（人の確認ではない。道具は run を確かめていない） | `daihon check spike … --ci-run`（人、または目印のあるエージェント。18.8） | `evidence.run_url`・`evidence.commit`・`evidence.run_checked` |
 
 - `state` が `failed` の記録は `evidence.summary` が必須。
-- `[manual]` のチェックを `passed` にできるのは `human` と `legacy` だけ（`V2-STATE-MANUAL-PASS`）。`failed`・`pending` は誰でも付けられる。
+- `[manual]` のチェックを `passed` にできるのは `human` と `legacy` だけ（`V2-STATE-MANUAL-PASS`）。`failed`・`pending` は誰でも付けられる。`ci` も人の確認を「通った」にはできない。
+- `by: ci` の記録に `evidence.run_url`・`evidence.commit`・`evidence.run_checked` のどれかが無い、`run_url` が `https://github.com/<所有者>/<名前>/actions/runs/<数字>` の形でない、`commit` が 7〜40 桁の 16 進でないときは形式エラー（`V2-STATE-RECORD`）。
 - 実装したエージェント自身の結果は記録しない（`by` に当てはまる値がない）。
 - 「通った」に上げる条件（判定モデルは確率が高いときだけ、など）は Kantoku の方針で、形式では縛らない。形式は根拠を残す。
 
@@ -852,6 +857,10 @@ Kantoku が `state/findings/` に置いた発見（18.5）を、Sakka がどう�
 | `device` | 文字列 | 実機の説明（例: 「内蔵キーボード」）。実在のホスト名は書かない |
 | `target` | パスまたは `product` | 何で確かめたか（土台確認で必須。先行調査の箱のパス、または製品そのもの） |
 | `source` | パス | `legacy` の元の v1 ファイル |
+| `run_url` | URL | `ci` の根拠: CI の run の URL（`https://github.com/<所有者>/<名前>/actions/runs/<数字>`） |
+| `commit` | 7〜40 桁の 16 進 | `ci` の根拠: run の commit |
+| `tests` | `{ "passed": <整数>, "failed": <整数> }` | `ci` の根拠: ログの `test result:` で読んだテストの数。渡したときだけ。無ければ「テストの数は読んでいない」と見せ、結論の成功をテストが通ったとは言わない |
+| `run_checked` | 真偽値 | `ci` の根拠: 道具が run を確かめたか。いまの道具は確かめないので `false`。見せるときは「道具は run を確かめていない」 |
 
 ### 18.2 `state/scenarios/<scenario-id>.json`
 
@@ -956,7 +965,7 @@ Kantoku が `state/findings/` に置いた発見（18.5）を、Sakka がどう�
 | `daihon` | 必須 | `2` | |
 | `spike` | 必須 | 先行調査 id | ファイル名と同じ |
 | `result` | 必須 | `go`（可）\| `conditional`（条件つき可）\| `no_go`（不可） | |
-| `by` | 必須 | `script` \| `judge` \| `model` \| `human` | |
+| `by` | 必須 | `script` \| `judge` \| `model` \| `human` \| `ci` | `ci` は CI の run を根拠にした結果（18.8）。`evidence` に `run_url`・`commit`・`run_checked` が必須 |
 | `actor` | 条件 | | `by` が `judge`・`model` のとき必須 |
 | `at` | 必須 | RFC 3339 | |
 | `def_hash` | 必須 | | そのときの先行調査の定義のハッシュ（11.7） |
@@ -968,6 +977,7 @@ Kantoku が `state/findings/` に置いた発見（18.5）を、Sakka がどう�
 
 - `go` なのに `unmet` の合格条件がある、`conditional` なのに `conditions` がない、`criteria` に定義にない id がある（定義ハッシュが一致するとき）は形式エラー（`V2-STATE-SPIKE`）。
 - `no_go` なのに `unmet` が 1 つもなければ警告（`V2-STATE-SPIKE-NOUNMET`）人が記録するときは `daihon check spike <spike-id> --no-go --reason <根拠> --unmet p1,p3` のように、満たせなかった合格条件を渡す（10.1）。
+- CI の run を読んで分かった結果は `daihon check spike <spike-id> --go|--conditional <条件>|--no-go --reason <根拠> --ci-run <URL> --commit <commit> [--tests <通過>,<失敗>]` で `by: ci` として記録する（18.8）。`evidence` は `summary`（根拠の文）・`run_url`・`commit`・`tests`（渡したときだけ）・`run_checked: false`。前の結果は `history` に残る。
 - `no_go`・`conditional` が出たら、Kantoku は発見（`kind: spike-result`）を置く。Sakka がユーザーと「代替案でいくか、その機能を作らないか」を相談し、決めたことを台本に書く。
 
 ### 18.4 `state/approvals.json`
@@ -1080,6 +1090,51 @@ set -euo pipefail
 - `build` の項目は、落ちたチェックが無くても、作り終わるまで外れない。外れるのは、そのシナリオが依存を満たす状態（通った、人の確認待ち）になったとき、見送ったとき、一覧から消えたときと、Kantoku の外す口で外したときだけ。
 - 読み手は今の状態から外れたものとして扱い、Kantoku は次に書くときにファイルから消す。タスクを作っただけでは外れない。
 - 空になったらファイルを消す。`daihon view` の進み具合の欄は、いま有効なものが 1 件以上あるときだけ件数を出す（`build` の項目も数える）。
+
+### 18.8 `state/ci-runs.json`（CI の run の記録）
+
+CI の run を読んで分かったことを、人の確認とは見分けがつく形（`by: ci`）で、run の URL と commit つきで残します。見張りは GitHub を見に行かずに、ここを読んで CI の結果を確かめられます。
+
+```json
+{
+  "daihon": 2,
+  "runs": [
+    {
+      "repo": "example/sample-cli",
+      "workflow": "ci.yml",
+      "run_url": "https://github.com/example/sample-cli/actions/runs/1001",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "conclusion": "success",
+      "tests": { "passed": 96, "failed": 0 },
+      "by": "ci",
+      "actor": "owner",
+      "at": "2026-12-10T21:00:00+09:00",
+      "run_checked": false
+    }
+  ]
+}
+```
+
+| キー | 必須 | 値 | 説明 |
+| :--- | :---: | :--- | :--- |
+| `repo` | 必須 | `<所有者>/<名前>` | run の URL から読む |
+| `workflow` | 必須 | ファイル名 | ワークフローのファイル名（例: `ci.yml`） |
+| `run_url` | 必須 | URL | `https://github.com/<所有者>/<名前>/actions/runs/<数字>` |
+| `commit` | 必須 | 7〜40 桁の 16 進 | |
+| `conclusion` | 必須 | `success`・`failure`・`cancelled` など | CI の結論 |
+| `tests` | 任意 | `{ "passed", "failed" }` | ログの `test result:` で読んだテストの数。渡したときだけ |
+| `by` | 必須 | `ci` | |
+| `actor` | 任意 | 文字列 | 打った人。目印 `DAIHON_AGENT` の値、無ければ `owner` |
+| `at` | 必須 | RFC 3339 | 記録した日時 |
+| `run_checked` | 必須 | 真偽値 | 道具が run を確かめたか（いまは `false`） |
+
+- 足すのは `daihon ci record --run <URL> --workflow <ファイル名> --commit <commit> --conclusion <結論> [--tests <通過>,<失敗>]`。前の記録は消さずに後ろに足す（`runs` は古い順）。
+- 読むのは `daihon ci list [--all] [--json]`。既定はリポジトリとワークフローの組ごとに最新の 1 件、`--all` は全部を古い順に。人が読む出力の各行に「CI の記録」・run の URL・commit の頭 7 文字・結論・テストの数（無ければ「テストの数は読んでいない」）・「道具は run を確かめていない」が出る。
+- 次の入力は、0 でない終了コードで断り、何も書かない: run の URL が上の形でない、commit が 7〜40 桁の 16 進でない、テストの数が `<0 以上の整数>,<0 以上の整数>` の形でない、結論が `success` なのにテストの失敗が 1 以上。
+- 道具は run を確かめない（GitHub を見に行かない）。テストの数は、打つ人がログの `test result:` を読んで渡す。結論が成功でもテストが落ちていることがあるので、数の無い記録は「テストの数は読んでいない」と見せ、成功をテストが通ったとは言わない。
+- 打てるのは人（目印なし）と、目印 `DAIHON_AGENT` のあるエージェント。中から呼ばれた印 `GEKIDAN_INSIDE_RUN` があるときは、その語を含む理由を出して断り、何も書かない。人の記録の控え（`human-records.log`）には足さない。`--ci-run` の無い `daihon check` を目印つきで打ったときは、今までどおり断る。
+- `daihon status` とページ（`daihon view`）は、`by: ci` の先行調査の結果と、組ごとの最新の CI の記録を、「CI の記録」と「道具は run を確かめていない」の語と、run の URL と commit の頭 7 文字つきで出す。人の記録の言葉（「人の記録」「人が確かめた」）では出さない。
+- 記録の形が誤っている（`by` が `ci` でない、URL・commit・日時の形、`run_checked` が無い、`success` なのに失敗の数が 1 以上）ときは形式エラー（`V2-STATE-RECORD`）。
 
 ## 19. 状態の導出
 
@@ -1224,7 +1279,7 @@ Kantoku の「検証待ち」は、`stale` のチェックと、`result.state` �
 | `V2-TRIAGE-REF` | エラー | `applied` に反映先がない、反映先が存在しない |
 | `V2-TRIAGE-UNKNOWN` | 警告 | 発見ファイルのない id を仕分けている |
 | `V2-STATE-JSON` | エラー | JSON として読めない、`daihon` が 2 でない、必須のキーがない、型が違う、id がファイル名と違う |
-| `V2-STATE-RECORD` | エラー | `state`・`by` の値が未知、`by` ごとの必須の根拠がない、`failed` に `summary` がない、日時の形 |
+| `V2-STATE-RECORD` | エラー | `state`・`by` の値が未知、`by` ごとの必須の根拠がない（`ci` は `run_url`・`commit`・`run_checked`）、`failed` に `summary` がない、日時の形、`state/ci-runs.json` の記録の形（18.8） |
 | `V2-STATE-MANUAL-PASS` | エラー | `[manual]` のチェックを `human`・`legacy` 以外が `passed` にしている |
 | `V2-STATE-FOUNDATION` | エラー | `[foundation]` でないチェックに `foundation`、`foundation` の `by` が `human` でない、`target` がない |
 | `V2-STATE-SPIKE` | エラー | 18.3 の規則（`go` なのに `unmet`、`conditional` なのに `conditions` がない、など） |

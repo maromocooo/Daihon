@@ -1139,6 +1139,12 @@ fn load_state(src: &dyn ScriptSource, dir: &str, issues: &mut Vec<Issue>) -> (St
     {
         state.fix_queue = q;
     }
+    let ci_rel = join_rel(&sdir, crate::ci::CI_RUNS_FILE);
+    if src.is_file(&ci_rel)
+        && let Some(c) = read_json::<crate::ci::CiRuns>(src, &ci_rel, issues)
+    {
+        state.ci_runs = c;
+    }
 
     let mut scripts = BTreeMap::new();
     let scripts_dir = join_rel(&sdir, "scripts");
@@ -1176,7 +1182,7 @@ fn check_unknown_files(files: &BTreeSet<String>, dir: &str, issues: &mut Vec<Iss
         let known = match parts.as_slice() {
             ["spec.md"] | ["scenarios.md"] | ["triage.md"] | ["README.md"] => true,
             ["personas", f] | ["scenarios", f] | ["spikes", f] => f.ends_with(".md"),
-            ["state", "approvals.json" | "fix-queue.json"] => true,
+            ["state", "approvals.json" | "fix-queue.json" | "ci-runs.json"] => true,
             ["state", "scenarios" | "spikes" | "findings", f] => f.ends_with(".json"),
             ["state", "scripts", _, f] => f.ends_with(".sh"),
             [.., "README.md"] => true,

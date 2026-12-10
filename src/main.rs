@@ -218,6 +218,25 @@ enum Commands {
         /// v2: 先行調査の再現できる箱の場所
         #[arg(long = "box")]
         box_path: Option<String>,
+
+        /// v2: 先行調査の結果を CI の記録（by: ci）として残す。CI の run の URL（https://github.com/<所有者>/<名前>/actions/runs/<数字>）。
+        /// 目印 DAIHON_AGENT のあるエージェントも打てる（actor は目印の値、無ければ owner）。道具は run を確かめない
+        #[arg(long, requires = "commit")]
+        ci_run: Option<String>,
+
+        /// v2: --ci-run の run の commit（7〜40 桁の 16 進）
+        #[arg(long, requires = "ci_run")]
+        commit: Option<String>,
+
+        /// v2: --ci-run の run のログの `test result:` で読んだテストの数（<通過>,<失敗>。例: 96,0）
+        #[arg(long, requires = "ci_run")]
+        tests: Option<String>,
+    },
+
+    /// CI の run を根拠にした記録（by: ci）を残し、読む（v2。道具は run を確かめない）
+    Ci {
+        #[command(subcommand)]
+        action: CiAction,
     },
 
     /// 承認を記録する（v2。人だけが使う）
@@ -330,6 +349,46 @@ enum Commands {
         /// （使われません。ライフサイクルのフックはもう入れません。互換のため受け付けるだけ）
         #[arg(long, hide = true)]
         no_hooks: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum CiAction {
+    /// CI の run の記録を state/ci-runs.json の後ろに足す（人も、目印 DAIHON_AGENT のあるエージェントも打てる）。
+    ///
+    /// 道具は run を確かめない（GitHub を見に行かない）。テストの数は、打つ人がログの `test result:` を読んで --tests で渡す。
+    /// 数が無い記録は「テストの数は読んでいない」と出し、結論の success をテストが通ったとは言わない。
+    Record {
+        /// CI の run の URL（https://github.com/<所有者>/<名前>/actions/runs/<数字>）
+        #[arg(long)]
+        run: String,
+
+        /// ワークフローのファイル名（例: ci.yml）
+        #[arg(long)]
+        workflow: String,
+
+        /// run の commit（7〜40 桁の 16 進）
+        #[arg(long)]
+        commit: String,
+
+        /// CI の結論（success・failure・cancelled など）
+        #[arg(long)]
+        conclusion: String,
+
+        /// ログの `test result:` で読んだテストの数（<通過>,<失敗>。例: 96,0）
+        #[arg(long)]
+        tests: Option<String>,
+    },
+
+    /// CI の run の記録を読む（既定: リポジトリとワークフローの組ごとに最新の 1 件）
+    List {
+        /// 全部を古い順に出す
+        #[arg(long)]
+        all: bool,
+
+        /// JSON の配列で出す
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -538,9 +597,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
             no_go,
             unmet,
             box_path,
+            ci_run,
+            commit,
+            tests,
         } => {
-            // 開発役（エージェント）の目印のある環境からは、人の記録を付けない。
-            if let Err(msg) = daihon_core::human_log::refuse_if_agent("チェックの結果") {
+            if ci_run.is_some() {
+                // CI の記録は人の記録ではないので、目印のあるエージェントも打てる。中から呼ばれたときだけ断る。
+                if let Err(msg) = daihon_core::ci::refuse_if_inside_run("CI の記録") {
+                    bail!(msg);
+                }
+            } else if let Err(msg) = daihon_core::human_log::refuse_if_agent("チェックの結果") {
+                // 開発役（エージェント）の目印のある環境からは、人の記録を付けない。
                 bail!(msg);
             }
             if dir.is_none()
@@ -563,6 +630,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     no_go,
                     unmet,
                     r#box: box_path,
+                    ci_run,
+                    commit,
+                    tests,
                 };
                 // 状態のファイルを書く瞬間だけロックを取り、取れてから読み直して書く（見張りが動いていても断らない）
                 let root = project.root.clone();
@@ -572,8 +642,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 println!("{}", v2cmd::run_check(&mut project, &args)?);
                 return Ok(ExitCode::SUCCESS);
             }
-            if foundation || gap.is_some() || go || no_go || conditional.is_some() || !unmet.is_empty() {
-                bail!("--foundation・--gap・--go・--conditional・--no-go・--unmet は v2 の台本だけで使えます");
+            if foundation || gap.is_some() || go || no_go || conditional.is_some() || !unmet.is_empty() || ci_run.is_some() {
+                bail!("--foundation・--gap・--go・--conditional・--no-go・--unmet・--ci-run は v2 の台本だけで使えます");
             }
             let new_state = if pass {
                 CheckState::Passed
@@ -617,6 +687,37 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 let rel = format!("{}/approvals.json", project.script.state_dir());
                 let outcome = daihon::approve_commit::commit_approval(&root, &rel, &id);
                 println!("{}", outcome.message(&rel));
+                Ok(ExitCode::SUCCESS)
+            }
+        },
+
+        Commands::Ci { action } => match action {
+            CiAction::Record { run, workflow, commit, conclusion, tests } => {
+                if let Err(msg) = daihon_core::ci::refuse_if_inside_run("CI の記録") {
+                    bail!(msg);
+                }
+                let mut project = v2cmd::open_if_v2(&workdir)
+                    .ok_or_else(|| anyhow::anyhow!("CI の記録は v2 の台本だけで使えます"))?;
+                let input = daihon_core::ci::CiRunInput { run_url: run, workflow, commit, conclusion, tests, actor: None, at: None };
+                // 書く前に入力を確かめる（誤っていれば何も書かない）
+                input.to_run().map_err(|m| anyhow::anyhow!(m))?;
+                let root = project.root.clone();
+                let _lock = daihon_core::statelock::lock_state(&root, daihon_core::statelock::STATE_LOCK_WAIT)
+                    .map_err(|m| anyhow::anyhow!(m))?;
+                project.reload()?;
+                let rec = project.record_ci_run(&input)?;
+                println!("CI の記録を足しました: {} {}  {}", rec.repo, rec.workflow, rec.basis_text());
+                Ok(ExitCode::SUCCESS)
+            }
+            CiAction::List { all, json } => {
+                let project = v2cmd::open_if_v2(&workdir)
+                    .ok_or_else(|| anyhow::anyhow!("CI の記録は v2 の台本だけで使えます"))?;
+                let runs: Vec<&daihon_core::ci::CiRun> = if all {
+                    project.script.state.ci_runs.runs.iter().collect()
+                } else {
+                    project.script.state.ci_runs.latest()
+                };
+                print!("{}", v2cmd::render_ci_runs(&runs, json));
                 Ok(ExitCode::SUCCESS)
             }
         },

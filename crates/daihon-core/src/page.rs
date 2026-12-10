@@ -628,8 +628,13 @@ fn state_change_item(c: &StateChange<'_>, script: &Script, times: Option<&[Agent
         StateChange::Spike { id, record } => {
             let q = script.spike(id).map(|s| inline(&s.question)).unwrap_or_default();
             let cond = record.conditions.as_deref().map(|s| format!(" · 条件: {}", inline(s))).unwrap_or_default();
+            let ci = if record.by == By::Ci {
+                format!(" · {}", escape_html(&crate::ci::evidence_basis_text(&record.evidence)))
+            } else {
+                String::new()
+            };
             format!(
-                "<div class=\"change\"><span class=\"tag t-spike\">先行調査</span><div>「{q}」の結果が出た: {}<div class=\"sc-sub\">先行調査 {}{cond}</div></div></div>\n",
+                "<div class=\"change\"><span class=\"tag t-spike\">先行調査</span><div>「{q}」の結果が出た: {}<div class=\"sc-sub\">先行調査 {}{cond}{ci}</div></div></div>\n",
                 record.result.label(),
                 escape_html(id)
             )
@@ -1249,6 +1254,7 @@ fn record_basis(r: &Record) -> String {
             format!("あなたが実機で確かめた{at}{dev}")
         }
         By::Legacy => "以前の形式の記録".to_string(),
+        By::Ci => format!("{}{at}", escape_html(&crate::ci::evidence_basis_text(&r.evidence))),
     }
 }
 
@@ -2237,6 +2243,44 @@ pub fn render_page(script: &Script, base: Base<'_>, meta: &PageMeta<'_>) -> Stri
     }
     let _ = writeln!(h, "<span style=\"margin-left:auto\">見送り {} 本</span>", declined.len());
     h.push_str("</div>\n</div>\n");
+
+    // CI の記録（by: ci の先行調査の結果と、state/ci-runs.json の組ごとの最新）。人の記録とは別の欄に出す。
+    let ci_spikes: Vec<&SpikeView> = report.spikes.iter().filter(|s| s.ci_basis.is_some()).collect();
+    if !ci_spikes.is_empty() || !report.ci_runs.is_empty() {
+        let _ = writeln!(
+            h,
+            "<h2>{} <span class=\"count\">{}</span></h2>",
+            crate::ci::CI_LABEL,
+            ci_spikes.len() + report.ci_runs.len()
+        );
+        let _ = writeln!(
+            h,
+            "<p class=\"none\">CI の run を読んだ人やエージェントが残した記録です。{}ので、run の URL を開いて確かめられます。</p>",
+            crate::ci::NOT_CHECKED_LABEL
+        );
+        h.push_str("<div class=\"card changes\">\n");
+        for s in &ci_spikes {
+            let _ = writeln!(
+                h,
+                "<div class=\"change\"><span class=\"tag t-spike\">先行調査</span><div>{} · {} · {}</div></div>",
+                escape_html(&s.id),
+                s.status.label(),
+                escape_html(s.ci_basis.as_deref().unwrap_or_default())
+            );
+        }
+        for r in &report.ci_runs {
+            let who = r.actor.as_deref().map(|a| format!(" · {}", escape_html(a))).unwrap_or_default();
+            let _ = writeln!(
+                h,
+                "<div class=\"change\"><span class=\"tag\">CI</span><div>{} · {} · {}{who} · {}</div></div>",
+                escape_html(&r.repo),
+                escape_html(&r.workflow),
+                escape_html(&r.basis_text()),
+                escape_html(&short_time(&r.at))
+            );
+        }
+        h.push_str("</div>\n");
+    }
 
     // 4. シナリオ
     h.push_str("<h2>シナリオ</h2>\n");

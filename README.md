@@ -67,6 +67,8 @@ v1 scripts (`scenarios/*.md`) keep working without migration: `validate`, `statu
 | `daihon status [--json]` | Scenario list and progress (v2: personas, one line per scenario, evidence, spikes, human checks, untriaged findings) |
 | `daihon context [--scenario <id>] [--for worker\|yakusha] [--json]` | What a coding agent (or Yakusha) needs for the next scenario |
 | `daihon check <scenario> <check> --pass\|--fail\|--reset` | Record a check verified by a person (v2: `by: human` in `state/`; v1: written back into the Markdown). `daihon check spike <id> --go\|--conditional <c>\|--no-go --reason <r> [--unmet p1,p2]` records a spike result (`--unmet` lists the criteria that were not met) |
+| `daihon ci record --run <url> --workflow <file> --commit <sha> --conclusion <c> [--tests <passed>,<failed>]` | Append a record of a CI run to `state/ci-runs.json` (v2, `by: ci`; see "CI records") |
+| `daihon ci list [--all] [--json]` | Read the CI records (by default the latest one for each repository and workflow; `--all` lists all of them, oldest first) |
 | `daihon approve persona <id>` | Approve a persona (v2). Like `daihon check`, it refuses and leaves the state as it is when the environment carries an agent mark (a non-empty `DAIHON_AGENT`, which Kantoku puts on its fix-loop developer); so do the page's record buttons under `daihon view --serve`. After writing a human record, the hash of the written file is noted in `daihon/human-records.log` inside the git directory (so Kantoku does not count a human's record made during a developer's attempt against it) |
 | `daihon diff [--since <ref>] [--json]` | Compare the scenario list at two points in git (v2) |
 | `daihon view [--out <file>\|--serve [--port 8787]] [--since <ref>] [--visit-gap 30m]` | Render one self-contained HTML page (v2): "what you need to do" (approvals, manual checks, decisions) on top, then changes since you last viewed the page (scenarios added, changed or declined, failed checks and spike results, uncommitted ones included), progress, scenarios and personas. By default it compares with the end of your previous visit (a new visit starts after `--visit-gap`, default 30 minutes; the time is kept only in the local `.daihon/`); `--since <ref>` compares with that revision instead. `--out` pages have no buttons and show the record commands; `--serve` listens on 127.0.0.1 only, re-reads the script on every load, and lets you approve personas and record manual checks with buttons, accepted only with the per-server passphrase embedded in the page (state only; the script contents are never rewritten). The page and the record endpoint live in `daihon-core` (`page`, `viewserve`, `visit`) |
@@ -75,6 +77,17 @@ v1 scripts (`scenarios/*.md`) keep working without migration: `validate`, `statu
 | `daihon tui` | Browse the script and progress; record `[manual]` checks (v1 and v2) |
 | `daihon init-integration <agy\|codex\|claude> [--no-rules]` | Install the skill and always-on rule for coding agents (no lifecycle hooks) |
 | `daihon build-info [--json]` | The commit and source hash the binary was built from, compared with the source now (see "Build information"; `DAIHON_BUILD_SOURCE` points it at another folder) |
+
+## CI records
+
+What someone learned by reading a CI run is kept as a CI record (`by: ci`), never as a human record, together with the run URL and the commit, so it cannot be mistaken for a check a person made on a real machine.
+
+- `daihon ci record --run https://github.com/<owner>/<name>/actions/runs/<number> --workflow ci.yml --commit <7 to 40 hex digits> --conclusion success --tests 96,0` appends one record to `state/ci-runs.json` (earlier records are kept). A spike result read from CI is recorded with `daihon check spike <id> --go|--conditional <c>|--no-go --reason <r> --ci-run <url> --commit <sha> [--tests <passed>,<failed>]`; the previous result moves to the history.
+- The tool does not check the run: it never looks at GitHub, and every record carries `run_checked: false`. Whoever records it reads the `test result:` lines in the run's log and passes the counts with `--tests`. A conclusion of `success` does not prove the tests passed (a CI can succeed while tests fail), so a record without counts is shown as having no test counts read, and `success` with one or more failed tests is refused.
+- A malformed run URL, a commit that is not 7 to 40 hex digits or counts not in the `<passed>,<failed>` form are refused, and nothing is written.
+- People and agents carrying the mark `DAIHON_AGENT` may both record CI results (`actor` is the mark, or `owner` without one). With `GEKIDAN_INSIDE_RUN` set (a process started inside a Kantoku run) it refuses and writes nothing. CI records are not added to `human-records.log`, and `daihon check` without `--ci-run` is still refused under the agent mark.
+- `daihon status`, `daihon ci list` and the page of `daihon view` show these records as CI records whose run the tool did not check, with the run URL and the first 7 characters of the commit (the text output is in Japanese).
+- The record format, reading, writing and validation live in `daihon-core` (`ci`). A `by: ci` record without `evidence.run_url`, `evidence.commit` or `evidence.run_checked` is a `V2-STATE-RECORD` error.
 
 ## Build information
 

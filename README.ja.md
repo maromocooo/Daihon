@@ -67,6 +67,8 @@ v1 の台本（`scenarios/*.md`）は移さなくてもそのまま使えます�
 | `daihon status [--json]` | シナリオ一覧と進み具合（v2: ペルソナ・シナリオ 1 行・根拠・先行調査・人の確認・未仕分けの発見） |
 | `daihon context [--scenario <id>] [--for worker\|yakusha] [--json]` | 次のシナリオについて、作業エージェント（または Yakusha）に渡すもの |
 | `daihon check <シナリオ> <チェック> --pass\|--fail\|--reset` | 人が確かめた結果を記録する（v2 は `state/` に `by: human`、v1 は本文に書き戻す）。`daihon check spike <id> --go\|--conditional <条件>\|--no-go --reason <根拠> [--unmet p1,p2]` で先行調査の結果（`--unmet` は満たせなかった合格条件） |
+| `daihon ci record --run <URL> --workflow <ファイル名> --commit <commit> --conclusion <結論> [--tests <通過>,<失敗>]` | CI の run の記録を `state/ci-runs.json` に足す（v2。`by: ci`。下の「CI の記録」） |
+| `daihon ci list [--all] [--json]` | CI の記録を読む（既定はリポジトリとワークフローの組ごとに最新の 1 件、`--all` は全部を古い順に） |
 | `daihon approve persona <id>` | ペルソナを承認する（v2）。`daihon check` と同じく、エージェントの目印（空でない環境変数 `DAIHON_AGENT`。Kantoku が修正ループの開発役に付ける）のある環境からは断り、状態を変えない（`daihon view --serve` のページの記録も同じ）。人の記録を書いたら、書いたファイルのハッシュを git の管理フォルダの `daihon/human-records.log` に控える（開発役が動いているあいだの人の記録を、Kantoku が失格に数えないため） |
 | `daihon diff [--since <ref>] [--json]` | git の 2 つの時点のシナリオ一覧を比べる（v2） |
 | `daihon view [--out <file>\|--serve [--port 8787]] [--since <ref>] [--visit-gap 30m]` | 1 枚の HTML にする（v2）。一番上に「あなたがやること」（承認・人の確認・判断）、続いて前回見たときからの変更（足した・変えた・見送ったシナリオと、落ちた確認・先行調査の結果。commit していないものも含む）、進み具合、シナリオ、ペルソナ。既定では前回ページを見た回の最後と比べる（前にページを出してから `--visit-gap`（既定 30 分）あいたら新しい回。見た時点は手元の `.daihon/` にだけ覚える）。`--since <ref>` ならその版と比べる。`--out` のページにはボタンが無く記録のコマンドが出る。`--serve` は 127.0.0.1 だけで待ち受け、開き直すたびに読み直し、承認と人の確認をボタンで記録できる（ページに埋め込んだ合言葉があるときだけ受け付け、書くのは状態だけ）。ページと記録の受け口は daihon-core の `page`・`viewserve`・`visit` にある |
@@ -75,6 +77,17 @@ v1 の台本（`scenarios/*.md`）は移さなくてもそのまま使えます�
 | `daihon tui` | 台本と進み具合を見て、`[manual]` のチェックを記録する（v1・v2） |
 | `daihon init-integration <agy\|codex\|claude> [--no-rules]` | 作業エージェント向けのスキルと常時ルールを入れる（ライフサイクルのフックは入れない） |
 | `daihon build-info [--json]` | 実行ファイルを作ったときの commit とソースのハッシュを出し、いまのソースと比べる（下の「ビルドの情報」。`DAIHON_BUILD_SOURCE` で比べる場所を差し替えられる） |
+
+## CI の記録
+
+CI の run を読んで分かったことは、人の記録ではなく CI の記録（`by: ci`）として、run の URL と commit つきで残します。人が実機で確かめた記録と見分けがつくようにするためです。
+
+- `daihon ci record --run https://github.com/<所有者>/<名前>/actions/runs/<数字> --workflow ci.yml --commit <7〜40 桁の 16 進> --conclusion success --tests 96,0` で `state/ci-runs.json` の後ろに 1 件足します（前の記録は消しません）。先行調査の結果を CI で確かめたときは `daihon check spike <id> --go|--conditional <条件>|--no-go --reason <根拠> --ci-run <URL> --commit <commit> [--tests <通過>,<失敗>]` で記録します（前の結果は履歴に残ります）。
+- 道具は run を確かめません（GitHub を見に行かず、記録にはいつも `run_checked: false` が付きます）。打つ人が run のログの `test result:` を読んで、テストの数を `--tests` で渡します。CI の結論が成功でもテストが落ちていることがあるので、数の無い記録は「テストの数は読んでいない」と出し、結論の成功をテストが通ったとは言いません。結論が `success` なのに失敗が 1 以上の入力は断ります。
+- run の URL の形が違う、commit が 7〜40 桁の 16 進でない、テストの数が `<通過>,<失敗>` の形でない入力も断り、何も書きません。
+- 人も、目印 `DAIHON_AGENT` のあるエージェントも打てます（`actor` は目印の値、無ければ `owner`）。中から呼ばれた印 `GEKIDAN_INSIDE_RUN` があるときは断り、何も書きません。CI の記録は `human-records.log` に足しません。`--ci-run` の無い `daihon check` は、目印つきでは今までどおり断ります。
+- `daihon status`・`daihon ci list`・`daihon view` のページは、「CI の記録」と「道具は run を確かめていない」の語と、run の URL と commit の頭 7 文字つきで出します。
+- 記録の形・読み書き・形式チェックは daihon-core の `ci` にあります。`by: ci` の記録に `evidence.run_url`・`evidence.commit`・`evidence.run_checked` が無ければ `V2-STATE-RECORD` のエラーです。
 
 ## ビルドの情報
 
