@@ -324,6 +324,9 @@ impl Project {
         if input.result == SpikeVerdict::Conditional && input.conditions.as_deref().is_none_or(|c| c.trim().is_empty()) {
             return Err(invalid("conditional の結果には conditions（どんな条件なら可か）が必要です"));
         }
+        if let Some(msg) = crate::ci::ci_evidence_problems(input.by, &input.evidence).into_iter().next() {
+            return Err(invalid(format!("[V2-STATE-RECORD] {msg}")));
+        }
         if input.result == SpikeVerdict::Go && input.criteria.values().any(|c| *c == CriterionResult::Unmet) {
             return Err(invalid("go なのに unmet の合格条件があります"));
         }

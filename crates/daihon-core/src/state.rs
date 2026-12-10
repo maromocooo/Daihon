@@ -28,6 +28,8 @@ pub enum By {
     Yakusha,
     Human,
     Legacy,
+    /// CI の run を読んで分かったこと（18.1・18.8）。人の確認ではない。道具は run を確かめない。
+    Ci,
 }
 
 impl By {
@@ -39,6 +41,7 @@ impl By {
             By::Yakusha => "yakusha",
             By::Human => "human",
             By::Legacy => "legacy",
+            By::Ci => "ci",
         }
     }
 }
@@ -75,6 +78,18 @@ pub struct Evidence {
     pub target: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// `by: ci` の根拠: CI の run の URL（18.1）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_url: Option<String>,
+    /// `by: ci` の根拠: run の commit。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// `by: ci` の根拠: ログで読んだテストの数（渡したときだけ）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tests: Option<crate::ci::CiTests>,
+    /// `by: ci` の根拠: 道具が run を確かめたか（いまの道具は確かめないので `false`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_checked: Option<bool>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -368,6 +383,8 @@ pub struct State {
     pub findings: Vec<Finding>,
     /// 修正ループの順番待ち（`state/fix-queue.json`。なければ空）。
     pub fix_queue: crate::fix_queue::FixQueue,
+    /// CI の run の記録（`state/ci-runs.json`。なければ空）。
+    pub ci_runs: crate::ci::CiRuns,
 }
 
 /// 状態の JSON を 18.1 の形（インデント 2、末尾に改行）で書き出す。

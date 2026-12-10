@@ -293,6 +293,13 @@ pub struct SpikeView {
     /// 補助行 `spike:` でこの先行調査につながった、稼働中のシナリオの人の確認（15.6）。
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<SpikeLink>,
+    /// 今の結果を付けたもの（結果が無ければ `None`）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<By>,
+    /// 今の結果が `by: ci` のとき、その根拠を 1 行で見せる文（「CI の記録」・run の URL・commit の頭 7 文字・
+    /// テストの数・「道具は run を確かめていない」。[`crate::ci::evidence_basis_text`]）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ci_basis: Option<String>,
 }
 
 /// 先行調査の残りの条件を確かめる人の確認 1 つ（補助行 `spike:`）。
@@ -392,6 +399,9 @@ pub struct StatusReport {
     pub spikes: Vec<SpikeView>,
     /// 未仕分けの発見。
     pub untriaged: Vec<FindingView>,
+    /// CI の run の記録（`state/ci-runs.json`）の、リポジトリとワークフローの組ごとの最新の 1 件。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ci_runs: Vec<crate::ci::CiRun>,
 }
 
 impl StatusReport {
@@ -621,6 +631,10 @@ pub fn status_report_at(script: &Script, today: NaiveDate) -> StatusReport {
                     .map(|e| e.id.clone())
                     .collect(),
                 links: spike_links(script, &s.id),
+                by: st.map(|x| x.current.by),
+                ci_basis: st
+                    .filter(|x| x.current.by == By::Ci)
+                    .map(|x| crate::ci::evidence_basis_text(&x.current.evidence)),
             }
         })
         .collect();
@@ -646,6 +660,7 @@ pub fn status_report_at(script: &Script, today: NaiveDate) -> StatusReport {
                 spike: f.spike.clone(),
             })
             .collect(),
+        ci_runs: script.state.ci_runs.latest().into_iter().cloned().collect(),
     }
 }
 

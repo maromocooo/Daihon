@@ -279,6 +279,11 @@ pub(crate) fn record_problems(record: &Record, mode: Option<Mode>) -> Vec<(&'sta
             }
         }
         By::Human => {}
+        By::Ci => {
+            for msg in crate::ci::ci_evidence_problems(record.by, ev) {
+                out.push(("V2-STATE-RECORD", msg));
+            }
+        }
     }
     if let Some(p) = ev.probability
         && !(0.0..=1.0).contains(&p)
@@ -421,6 +426,20 @@ fn validate_state(script: &Script, out: &mut Vec<Issue>) {
         }
         if cur.result == SpikeVerdict::NoGo && !cur.criteria.values().any(|c| *c == CriterionResult::Unmet) {
             out.push(Issue::new("V2-STATE-SPIKE-NOUNMET", p, None, "no_go なのに unmet の合格条件がありません"));
+        }
+        // by: ci の結果は、run の URL・commit・run_checked が根拠に要る（18.1）。
+        for (i, r) in std::iter::once(cur).chain(st.history.iter()).enumerate() {
+            let which = if i == 0 { format!("先行調査 {spid}") } else { format!("先行調査 {spid} の history[{}]", i - 1) };
+            for msg in crate::ci::ci_evidence_problems(r.by, &r.evidence) {
+                out.push(Issue::new("V2-STATE-RECORD", p, None, format!("{which}: {msg}")));
+            }
+        }
+    }
+
+    let ci_rel = format!("{sdir}/{}", crate::ci::CI_RUNS_FILE);
+    for (i, run) in script.state.ci_runs.runs.iter().enumerate() {
+        for msg in run.problems() {
+            out.push(Issue::new("V2-STATE-RECORD", Some(&ci_rel), None, format!("runs[{i}]（{}）: {msg}", run.run_url)));
         }
     }
 

@@ -203,8 +203,17 @@ pub fn render_status(r: &StatusReport) -> String {
             if s.stale {
                 line.push_str("  結果は古い（問いか合格条件が変わった）");
             }
+            if let Some(ci) = &s.ci_basis {
+                line.push_str(&format!("  {ci}"));
+            }
             out.push_str(&line);
             out.push('\n');
+        }
+    }
+    if !r.ci_runs.is_empty() {
+        out.push_str(&format!("\n{}（組ごとの最新。全部は daihon ci list --all）\n", daihon_core::ci::CI_LABEL));
+        for run in &r.ci_runs {
+            out.push_str(&format!("  {}  {}  {}\n", run.repo, run.workflow, run.basis_text()));
         }
     }
     if !human.is_empty() {
@@ -260,12 +269,59 @@ pub struct CheckArgs {
     /// 先行調査で満たせなかった合格条件の id（`--no-go`・`--conditional` のとき）
     pub unmet: Vec<String>,
     pub r#box: Option<String>,
+    /// 先行調査の結果を CI の記録（by: ci）として残すときの run の URL。
+    pub ci_run: Option<String>,
+    /// `ci_run` の commit。
+    pub commit: Option<String>,
+    /// `ci_run` のテストの数（`<通過>,<失敗>`）。
+    pub tests: Option<String>,
 }
 
-/// `daihon check`（v2）。人が実機で確かめた結果を記録する。
+/// `daihon check`（v2）。人が実機で確かめた結果を記録する（`--ci-run` のときは、先行調査の結果を CI の記録として残す）。
 pub fn run_check(project: &mut Project, a: &CheckArgs) -> Result<String> {
     let actor = a.actor.clone().unwrap_or_else(|| "owner".to_string());
     let spike_mode = a.go || a.no_go || a.conditional.is_some();
+    if a.ci_run.is_none() && (a.commit.is_some() || a.tests.is_some()) {
+        bail!("--commit・--tests は --ci-run と一緒に使います");
+    }
+    if let Some(run_url) = &a.ci_run {
+        if !spike_mode || a.scenario != "spike" {
+            bail!("--ci-run は先行調査の結果だけで使えます（`daihon check spike <spike-id> --go|--conditional <条件>|--no-go --reason <根拠> --ci-run <URL> --commit <commit> [--tests <通過>,<失敗>]`）");
+        }
+        if a.go && !a.unmet.is_empty() {
+            bail!("--unmet は --no-go か --conditional と一緒に使います（可なのに満たせなかった合格条件は書けません）");
+        }
+        let summary = a.reason.clone().ok_or_else(|| anyhow!("--reason <根拠> を指定してください"))?;
+        let commit = a.commit.clone().ok_or_else(|| anyhow!("--commit <commit> を指定してください"))?;
+        let evidence = daihon_core::ci::ci_evidence(&summary, run_url, &commit, a.tests.as_deref()).map_err(|m| anyhow!(m))?;
+        let result = if a.go {
+            SpikeVerdict::Go
+        } else if a.no_go {
+            SpikeVerdict::NoGo
+        } else {
+            SpikeVerdict::Conditional
+        };
+        let ci_actor = daihon_core::human_log::agent_mark().or_else(|| a.actor.clone()).unwrap_or_else(|| "owner".to_string());
+        project.record_spike(
+            &a.check,
+            SpikeResultInput {
+                result,
+                by: By::Ci,
+                actor: Some(ci_actor),
+                at: None,
+                conditions: a.conditional.clone(),
+                criteria: a.unmet.iter().map(|id| (id.trim().to_string(), CriterionResult::Unmet)).collect(),
+                evidence: evidence.clone(),
+                r#box: a.r#box.clone(),
+            },
+        )?;
+        return Ok(format!(
+            "先行調査 {} の結果を CI の記録として残しました: {}（{}）",
+            a.check,
+            result.label(),
+            daihon_core::ci::evidence_basis_text(&evidence)
+        ));
+    }
     if spike_mode {
         if a.scenario != "spike" {
             bail!("先行調査の結果は `daihon check spike <spike-id> --go|--conditional <条件>|--no-go --reason <根拠> [--unmet <合格条件 id,…>]` で記録します");
@@ -352,6 +408,24 @@ pub fn run_check(project: &mut Project, a: &CheckArgs) -> Result<String> {
     let r = status_report(&project.script);
     let status = r.scenario(&a.scenario).map(|v| v.status.label()).unwrap_or("");
     Ok(format!("記録しました: {}/{} -> {state:?}（シナリオの状態: {status}）", a.scenario, a.check))
+}
+
+/// `daihon ci list` の出力（人が読む 1 件 1 行、または JSON の配列）。
+pub fn render_ci_runs(runs: &[&daihon_core::ci::CiRun], as_json: bool) -> String {
+    if as_json {
+        let mut s = serde_json::to_string_pretty(runs).unwrap_or_else(|_| "[]".into());
+        s.push('\n');
+        return s;
+    }
+    if runs.is_empty() {
+        return format!("{}はまだありません（daihon ci record で足せます）\n", daihon_core::ci::CI_LABEL);
+    }
+    let mut out = String::new();
+    for r in runs {
+        let who = r.actor.as_deref().map(|a| format!("・{a}")).unwrap_or_default();
+        out.push_str(&format!("{}  {}  {}  （{}{who}・{}）\n", r.repo, r.workflow, r.basis_text(), r.by, r.at));
+    }
+    out
 }
 
 /// `.daihon.toml` の雛形に `script_dir` の行を足す。
