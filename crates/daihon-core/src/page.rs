@@ -722,6 +722,36 @@ fn add_choices(t: &mut Task, target: (&str, &str), choices: &[crate::choice::Cho
     }
 }
 
+/// デーモンの判断待ち（直しを dev に入れなかった発見）の「判断」のカード。
+/// 詰まりの知らせの決まり文句（「詰まりの知らせ：」「次の Sakka の回が台本に書きます」「Sakka と相談する」）は使わない。
+fn daemon_decision_task(f: &crate::state::Finding, d: &crate::choice::AutoFixDecision, token: Option<&str>) -> Task {
+    let scenario = d.scenario.as_deref().unwrap_or("（シナリオ不明）");
+    let mut body = vec![format!("<b>何が起きたか：</b>{}", inline(&f.summary))];
+    if let Some(b) = &d.branch {
+        body.push(format!("<b>直しの残っているブランチ：</b><code>{}</code>", escape_html(b)));
+    }
+    if let Some(s) = &f.suggestion {
+        body.push(format!("<b>提案：</b>{}", inline(s)));
+    }
+    if token.is_some() {
+        body.push(
+            "<b>決めてほしいこと：</b>直しを dev に入れるか。下の選択肢から選ぶと、デーモンが次に見るときに反映します".into(),
+        );
+    } else {
+        body.push("<b>決めてほしいこと：</b>直しを dev に入れるか。選んだ結果は、デーモンが次に見るときに反映します".into());
+    }
+    let mut sub = vec![escape_html(&f.id), escape_html(scenario)];
+    if let Some(b) = &d.branch {
+        sub.push(escape_html(b));
+    }
+    let mut t = Task::new("判断", format!("デーモンの判断待ち：{} の直しを dev に入れるか", escape_html(scenario)), sub.join(" · "), body);
+    if let Some(det) = &f.detail {
+        t.details.push(format!("<b>くわしい内容：</b>{}", inline(det)));
+    }
+    add_choices(&mut t, ("finding", &f.id), &crate::choice::finding_choices(f), token);
+    t
+}
+
 /// 人の確認のカードに添える「この 1 回で済むもの」（土台の確認と、つながった先行調査の残りの条件）。
 fn also_done_line(report: &StatusReport, c: &CheckView) -> Option<String> {
     let mut parts = Vec::new();
@@ -1083,6 +1113,11 @@ fn collect_tasks(script: &Script, report: &StatusReport, token: Option<&str>, ap
         .into_iter()
         .filter(|f| f.kind == "stuck" && !crate::choice::finding_answered(script, &f.id))
     {
+        // デーモンの判断待ち（目印 `kantoku_auto_fix_decision` のある発見）は、判断待ちと分かる言葉で出す
+        if let Some(d) = crate::choice::auto_fix_decision(f) {
+            decide.push(daemon_decision_task(f, &d, token));
+            continue;
+        }
         let mut body = vec![format!("<b>何が起きたか：</b>{}", inline(&f.summary))];
         if let Some(s) = &f.suggestion {
             body.push(format!("<b>提案：</b>{}", inline(s)));

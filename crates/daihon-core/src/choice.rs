@@ -3,7 +3,8 @@
 //! - 先行調査（条件つき可・不可・期限切れ）の選択肢: 定義の `## 不可のとき` の各項目、期限切れなら「期限を延ばす」、
 //!   いつも「Sakka と相談する」。条件つき可の「可に上げる」はここでは扱わない（記録の口の `spike-go`）。
 //! - 詰まりの知らせ（未仕分けの `kind: stuck` の発見）の選択肢: 発見の案（`suggestion`）、発見が持つ選択肢
-//!   （定義していないキー `choices`。[`CHOICES_KEY`]）、「Sakka と相談する」。
+//!   （定義していないキー `choices`。[`CHOICES_KEY`]）、「Sakka と相談する」。デーモンの判断待ちの目印
+//!   （[`AUTO_FIX_DECISION_KEY`]）がある発見は、「Sakka と相談する」を並べない（選んだ結果はデーモンが反映する）。
 //!
 //! 選ぶと、選んだ選択肢の文と元の先行調査（または発見）の id を持つ発見（`from: human`）が 1 件置かれる（[`choice_finding`]）。
 //! 台本の中身は変えない。次の Sakka の回がその発見を拾って台本に書く。同じ先行調査の同じ結果、または同じ発見に、
@@ -27,6 +28,29 @@ pub const IF_NOGO_SECTION: &str = "不可のとき";
 /// `[{"label": "<ボタンの文>", "hint": "<選ぶとどうなるかの 1 行>", "suggestion": "<選んだあとにすること（省略可）>"}]`。
 /// 置いた道具（Kantoku など）が、選んだ発見（`choice` が `label`、`answers` が元の発見）を読み返して続ける。
 pub const CHOICES_KEY: &str = "choices";
+/// デーモンが判断待ちの発見に付ける目印のキー（定義していないキー）。値は
+/// `{"scenario": "<シナリオの id>", "branch": "<直しの残っているブランチ>"}`。
+/// これがある発見は、詰まりの知らせではなく、デーモンの判断待ち（直しを dev に入れるか）としてカードに出す。
+/// 選んだ結果はデーモンが次に見るときに反映するので、「Sakka と相談する」は並べない。
+pub const AUTO_FIX_DECISION_KEY: &str = "kantoku_auto_fix_decision";
+
+/// デーモンの判断待ちの目印（[`AUTO_FIX_DECISION_KEY`]）の中身。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutoFixDecision {
+    /// 目印の `scenario`。無ければ発見の `scenario`。
+    pub scenario: Option<String>,
+    /// 目印の `branch`（直しの残っているブランチ）。
+    pub branch: Option<String>,
+}
+
+/// 発見がデーモンの判断待ちの目印を持てば、その中身。目印がオブジェクトでなければ `None`（今までどおり詰まりの知らせ）。
+pub fn auto_fix_decision(f: &Finding) -> Option<AutoFixDecision> {
+    let mark = f.extra.get(AUTO_FIX_DECISION_KEY)?.as_object()?;
+    let text = |k: &str| {
+        mark.get(k).and_then(|x| x.as_str()).map(str::trim).filter(|x| !x.is_empty()).map(str::to_string)
+    };
+    Some(AutoFixDecision { scenario: text("scenario").or_else(|| f.scenario.clone()), branch: text("branch") })
+}
 
 /// 選択肢の種類（ボタンの `data-pick`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,6 +168,10 @@ pub fn finding_choices(f: &Finding) -> Vec<Choice> {
         if !out.iter().any(|o| o.label == c.label) {
             out.push(c);
         }
+    }
+    // デーモンの判断待ちは、選んだ結果をデーモンが反映する。Sakka との相談は並べない。
+    if auto_fix_decision(f).is_some() {
+        return out;
     }
     out.push(Choice {
         pick: Pick::Consult,
@@ -317,5 +345,22 @@ mod tests {
         assert_eq!(c[1].suggestion.as_deref(), Some("Kantoku が順番待ちに戻す"));
         // 持っていなければ今までどおり。
         assert_eq!(finding_choices(&stuck(serde_json::json!({}))).len(), 2);
+    }
+
+    #[test]
+    fn a_daemon_decision_has_no_consult_choice() {
+        let mut f = stuck(serde_json::json!({
+            "choices": [{"label": "dev に入れる", "hint": "残したブランチを dev に入れる"}],
+            "kantoku_auto_fix_decision": {"scenario": "x", "branch": "auto-fix/x"}
+        }));
+        f.suggestion = None;
+        let d = auto_fix_decision(&f).expect("目印がある");
+        assert_eq!(d.scenario.as_deref(), Some("x"));
+        assert_eq!(d.branch.as_deref(), Some("auto-fix/x"));
+        let labels: Vec<String> = finding_choices(&f).into_iter().map(|c| c.label).collect();
+        assert_eq!(labels, vec!["dev に入れる".to_string()]);
+        // 目印がオブジェクトでなければ、今までどおりの詰まりの知らせ。
+        assert!(auto_fix_decision(&stuck(serde_json::json!({"kantoku_auto_fix_decision": true}))).is_none());
+        assert!(auto_fix_decision(&stuck(serde_json::json!({}))).is_none());
     }
 }
