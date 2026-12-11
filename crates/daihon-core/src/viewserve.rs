@@ -819,6 +819,95 @@ mod tests {
         assert!(!t.contains("data-spike=\"notify-permission\" data-pick=\"extend\""), "{t}");
     }
 
+    /// 準備 P（global-hotkey の期限を過去に、notify-permission を写して不可の notify-permission-b を作る）をした写しで、
+    /// `status_report` の `decision` と、ページの「あなたがやること」の判断のカードが同じ先行調査になる。
+    /// つながった人の確認がまだの条件つき可と、選び終えたものは `decision` が `None` で、カードにもならない。
+    #[test]
+    fn spike_decision_matches_the_page_cards() {
+        fn prep_p(root: &Path) {
+            let sp = root.join("daihon/spikes");
+            let gh = std::fs::read_to_string(sp.join("global-hotkey.md")).unwrap();
+            // 書き換える元（deadline: の行）が無ければ、何も変えずに進まずにここで落とす
+            gh.lines().find(|l| l.starts_with("deadline:")).expect("写しの global-hotkey.md に deadline: の行がある");
+            let gh: Vec<String> =
+                gh.lines().map(|l| if l.starts_with("deadline:") { "deadline: 2000-01-01".into() } else { l.to_string() }).collect();
+            std::fs::write(sp.join("global-hotkey.md"), gh.join("\n") + "\n").unwrap();
+            let np = std::fs::read_to_string(sp.join("notify-permission.md")).unwrap();
+            std::fs::write(sp.join("notify-permission-b.md"), np.replacen("id: notify-permission\n", "id: notify-permission-b\n", 1)).unwrap();
+            let st = root.join("daihon/state/spikes");
+            let mut v: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(st.join("notify-permission.json")).unwrap()).unwrap();
+            v["spike"] = serde_json::json!("notify-permission-b");
+            v["result"] = serde_json::json!("no_go");
+            v.as_object_mut().unwrap().remove("conditions");
+            v["criteria"]["p1"] = serde_json::json!("unmet");
+            std::fs::write(st.join("notify-permission-b.json"), crate::state::to_json_string(&v)).unwrap();
+        }
+        fn decisions(root: &Path) -> Vec<(String, serde_json::Value)> {
+            let p = crate::project::Project::load(&crate::source::FsSource::new(root)).unwrap();
+            let mut out: Vec<(String, serde_json::Value)> = crate::derive::status_report(&p.script)
+                .spikes
+                .iter()
+                .map(|s| (s.id.clone(), serde_json::to_value(s).unwrap()["decision"].clone()))
+                .collect();
+            out.sort_by(|x, y| x.0.cmp(&y.0));
+            out
+        }
+        let j = |s: &str| serde_json::json!(s);
+        let dir = sample();
+        prep_p(dir.path());
+        assert_eq!(
+            decisions(dir.path()),
+            vec![
+                ("global-hotkey".into(), j("overdue")),
+                ("notify-permission".into(), j("conditional")),
+                ("notify-permission-b".into(), j("no_go")),
+            ]
+        );
+        let t = todo(&page(dir.path(), &ServeOptions::new("tok".into())));
+        for id in ["global-hotkey", "notify-permission", "notify-permission-b"] {
+            assert!(t.contains(&format!("data-spike=\"{id}\"")), "{id} のカードが出る: {t}");
+        }
+
+        // つながった人の確認がまだの条件つき可は null（その人の確認に添える）
+        let a = sample();
+        prep_p(a.path());
+        let f = a.path().join("daihon/scenarios/done-notify.md");
+        let text = std::fs::read_to_string(&f).unwrap();
+        let mut out = Vec::new();
+        let mut inside = false;
+        for l in text.lines() {
+            out.push(l.to_string());
+            if l.starts_with("- [manual") && l.contains("s1-c1:") {
+                inside = true;
+            } else if inside && l.starts_with("  - title:") {
+                out.push("  - spike: notify-permission".into());
+                inside = false;
+            }
+        }
+        std::fs::write(&f, out.join("\n") + "\n").unwrap();
+        let d = decisions(a.path());
+        assert_eq!(d[1], ("notify-permission".into(), serde_json::Value::Null), "{d:?}");
+        assert_eq!(d[0].1, j("overdue"));
+        assert_eq!(d[2].1, j("no_go"));
+        let t = todo(&page(a.path(), &ServeOptions::new("tok".into())));
+        assert!(!t.contains("data-spike=\"notify-permission\""), "{t}");
+
+        // 今の結果（期限切れなら今の期限）に選び終えたものは null
+        let b = sample();
+        prep_p(b.path());
+        let fd = b.path().join("daihon/state/findings");
+        std::fs::write(fd.join("f-20261211-pick-1.json"), r#"{"daihon":2,"id":"f-20261211-pick-1","at":"2026-12-11T09:00:00+09:00","from":"human","kind":"other","summary":"続け方を選んだ","spike":"notify-permission","choice":"done-notify を見送る","spike_result":"2026-12-01T15:00:00+09:00"}"#).unwrap();
+        std::fs::write(fd.join("f-20261211-pick-2.json"), r#"{"daihon":2,"id":"f-20261211-pick-2","at":"2026-12-11T09:01:00+09:00","from":"human","kind":"other","summary":"期限を延ばす","spike":"global-hotkey","choice":"期限を延ばす","spike_result":"deadline:2000-01-01"}"#).unwrap();
+        let d = decisions(b.path());
+        assert_eq!(d[0].1, serde_json::Value::Null, "{d:?}");
+        assert_eq!(d[1].1, serde_json::Value::Null, "{d:?}");
+        assert_eq!(d[2].1, j("no_go"));
+        let t = todo(&page(b.path(), &ServeOptions::new("tok".into())));
+        assert!(!t.contains("data-spike=\"global-hotkey\"") && !t.contains("data-spike=\"notify-permission\""), "{t}");
+        assert!(t.contains("data-spike=\"notify-permission-b\""), "{t}");
+    }
+
     #[test]
     fn choosing_a_finding_option_places_a_human_finding() {
         let dir = sample();

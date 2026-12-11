@@ -300,6 +300,50 @@ pub struct SpikeView {
     /// テストの数・「道具は run を確かめていない」。[`crate::ci::evidence_basis_text`]）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ci_basis: Option<String>,
+    /// ページの「あなたがやること」にこの先行調査の判断のカードが出るときの理由（出ないときは `None`。
+    /// JSON では `null`）。決め方は [`spike_decision`] の 1 か所だけ。
+    pub decision: Option<SpikeDecision>,
+}
+
+/// 先行調査が判断のカードになる理由。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpikeDecision {
+    /// 不可
+    NoGo,
+    /// 条件つき可（人の確認 1 回で済むものは除く）
+    Conditional,
+    /// 結果が無く期限を過ぎた
+    Overdue,
+}
+
+impl SpikeDecision {
+    pub fn label(self) -> &'static str {
+        match self {
+            SpikeDecision::NoGo => "不可",
+            SpikeDecision::Conditional => "条件つき可",
+            SpikeDecision::Overdue => "期限切れ",
+        }
+    }
+}
+
+/// 先行調査が、ページの「あなたがやること」で判断のカードになるか（なるならその理由）。
+/// ページのカードも `daihon status --json` の `decision` も、これ 1 つで決める。
+/// - 今の結果（期限切れなら今の期限）にオーナーがもう選んでいれば `None`
+/// - 条件つき可で、`spike:` でつながった人の確認がまだ（人の確認 1 回で済む）なら `None`
+pub fn spike_decision(script: &Script, s: &SpikeView) -> Option<SpikeDecision> {
+    if crate::choice::spike_answered(script, &s.id) {
+        return None;
+    }
+    match s.status {
+        SpikeStatus::NoGo => Some(SpikeDecision::NoGo),
+        SpikeStatus::Conditional => match s.conditional_guide() {
+            Some(ConditionalGuide::Waiting(_)) | None => None,
+            Some(_) => Some(SpikeDecision::Conditional),
+        },
+        SpikeStatus::Open if s.overdue => Some(SpikeDecision::Overdue),
+        _ => None,
+    }
 }
 
 /// 先行調査の残りの条件を確かめる人の確認 1 つ（補助行 `spike:`）。
@@ -616,7 +660,7 @@ pub fn status_report_at(script: &Script, today: NaiveDate) -> StatusReport {
                     .as_deref()
                     .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
                     .is_some_and(|d| today > d);
-            SpikeView {
+            let mut view = SpikeView {
                 id: s.id.clone(),
                 question: s.question.clone(),
                 deadline: s.deadline.clone(),
@@ -635,7 +679,10 @@ pub fn status_report_at(script: &Script, today: NaiveDate) -> StatusReport {
                 ci_basis: st
                     .filter(|x| x.current.by == By::Ci)
                     .map(|x| crate::ci::evidence_basis_text(&x.current.evidence)),
-            }
+                decision: None,
+            };
+            view.decision = spike_decision(script, &view);
+            view
         })
         .collect();
     StatusReport {
