@@ -512,12 +512,25 @@ fn write_record(mut project: Project, action: &RecordAction) -> CoreResult<Strin
             finding.id = id.clone();
             finding.at = now_rfc3339();
             let label = finding.extra.get("choice").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+            // デーモンの判断待ちに答えたときは、反映するのはデーモン（Sakka ではない）
+            let daemon = match target {
+                ChoiceTarget::Finding(fid) => project
+                    .script
+                    .state
+                    .findings
+                    .iter()
+                    .find(|x| &x.id == fid)
+                    .is_some_and(|x| crate::choice::auto_fix_decision(x).is_some()),
+                ChoiceTarget::Spike(_) => false,
+            };
             project.add_finding(finding)?;
             let what = match target {
                 ChoiceTarget::Spike(s) => format!("先行調査 {s}"),
+                ChoiceTarget::Finding(f) if daemon => format!("デーモンの判断待ち {f}"),
                 ChoiceTarget::Finding(f) => format!("詰まりの知らせ {f}"),
             };
-            Ok(format!("{what} で「{label}」を選びました（発見 {id}。次の Sakka の回で台本に書きます）"))
+            let then = if daemon { "デーモンが次に見るときに反映します" } else { "次の Sakka の回で台本に書きます" };
+            Ok(format!("{what} で「{label}」を選びました（発見 {id}。{then}）"))
         }
         RecordAction::Undo { .. } => Err(CoreError::Invalid("取り消しはここでは扱いません".into())),
     }
@@ -967,6 +980,48 @@ mod tests {
         assert_eq!(f["suggestion"], "Kantoku が順番待ちに戻す");
         assert_eq!(snapshot(&root.join("daihon/scenarios")), content);
         assert!(!todo(&page(root, &opts)).contains(STUCK), "選んだ詰まりの知らせはもう出ない");
+    }
+
+    /// 「あなたがやること」の、`id` を含むカード。
+    fn card_of(t: &str, id: &str) -> String {
+        t.split("<div class=\"task\"").find(|c| c.contains(id)).unwrap_or_default().to_string()
+    }
+
+    #[test]
+    fn a_daemon_decision_card_reads_as_a_decision_not_as_stuck() {
+        let dir = sample();
+        let root = dir.path();
+        let file = root.join("daihon/state/findings").join(format!("{STUCK}.json"));
+        let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        v.as_object_mut().unwrap().remove("suggestion");
+        v["choices"] = serde_json::json!([
+            {"label": "dev に入れる", "hint": "残したブランチを dev に入れる"},
+            {"label": "このシナリオを止める", "hint": "入れずに、このシナリオを回さない"}
+        ]);
+        v["kantoku_auto_fix_decision"] = serde_json::json!({"scenario": "session-handoff", "branch": "auto-fix/session-handoff"});
+        std::fs::write(&file, serde_json::to_string_pretty(&v).unwrap()).unwrap();
+        let opts = ServeOptions::new("tok".into());
+        let c = card_of(&todo(&page(root, &opts)), STUCK);
+        assert!(c.contains("デーモンの判断待ち：session-handoff"), "{c}");
+        assert!(c.contains("auto-fix/session-handoff"), "{c}");
+        assert!(c.contains("デーモンが次に見るときに反映します"), "{c}");
+        assert!(c.contains("data-choice=\"dev に入れる\""), "{c}");
+        assert!(c.contains("data-choice=\"このシナリオを止める\""), "{c}");
+        for w in ["詰まりの知らせ", "次の Sakka の回が台本に書きます", "Sakka と相談する", "data-pick=\"consult\""] {
+            assert!(!c.contains(w), "{w}: {c}");
+        }
+        // 相談は選べない。選んだときに置く発見の形（choice・answers）は今までどおり。
+        let (code, _) = post(root, &opts, &[("token", "tok"), ("do", "choose"), ("finding", STUCK), ("pick", "consult")]);
+        assert_eq!(code, 400);
+        let before = findings(root);
+        let (code, res) =
+            post(root, &opts, &[("token", "tok"), ("do", "choose"), ("finding", STUCK), ("pick", "option"), ("choice", "dev に入れる")]);
+        assert_eq!(code, 200, "{res}");
+        assert!(res.to_string().contains("デーモンが次に見るときに反映します"), "{res}");
+        let f = new_finding(root, &before);
+        assert_eq!(f["from"], "human");
+        assert_eq!(f["choice"], "dev に入れる");
+        assert_eq!(f["answers"], STUCK);
     }
 
     #[test]
