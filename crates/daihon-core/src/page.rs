@@ -1046,22 +1046,16 @@ fn collect_tasks(script: &Script, report: &StatusReport, token: Option<&str>, ap
     // 判断: 条件つき可・不可・期限切れの先行調査。条件つき可は、条件が満たされたときに可に上げる手だて
     // （`--serve` ではボタン、`--out` では打ち方）も出す。人の確認につながっていて、その確認がまだなら
     // ここには出さず、その人の確認のカードに「この 1 回で済むもの」として添える。
+    // どれをカードにするかは `derive::spike_decision` の 1 か所で決める（`daihon status --json` の `decision` と同じ）。
     for s in report_spikes {
-        // 今の結果にオーナーがもう選んでいれば（選んだ発見があれば）出さない
-        if crate::choice::spike_answered(script, &s.id) {
-            continue;
-        }
-        if s.status == SpikeStatus::Conditional {
+        let Some(decision) = crate::derive::spike_decision(script, s) else { continue };
+        if decision == crate::derive::SpikeDecision::Conditional {
             if let Some(t) = conditional_spike_task(script, s, token) {
                 decide.push(t);
             }
             continue;
         }
-        let what = match s.status {
-            SpikeStatus::NoGo => "不可",
-            SpikeStatus::Open if s.overdue => "期限切れ",
-            _ => continue,
-        };
+        let what = decision.label();
         let mut body = Vec::new();
         match s.status {
             SpikeStatus::NoGo => body.push("結果は <b>不可</b>。続け方（別の方式・範囲を縮める・見送る）を決めます".into()),
